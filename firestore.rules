@@ -1,0 +1,432 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Helpers
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 200;
+    }
+
+    function emailDocId(email) {
+      return email.lower()
+        .replace('_', '_u_')
+        .replace('@', '_a_')
+        .replace('\\.', '_d_')
+        .replace('\\+', '_p_')
+        .replace('-', '_m_');
+    }
+
+    function memberExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/teamMembers/$(request.auth.uid));
+    }
+
+    function memberData() {
+      return get(/databases/$(database)/documents/teamMembers/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return (
+        hasAuthEmail() && (
+          request.auth.token.email.lower() == 'aramos@platino.hn' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        )
+      ) || (
+        isSignedIn() &&
+        memberExists() &&
+        memberData().enabled == true &&
+        memberData().role == 'admin'
+      );
+    }
+
+    function isEnabledMember() {
+      return isAdmin() || (
+        isSignedIn() &&
+        memberExists() &&
+        memberData().enabled == true
+      );
+    }
+
+    function hasPerm(permKey) {
+      return isAdmin() || (
+        isEnabledMember() &&
+        memberData().permissions is map &&
+        memberData().permissions[permKey] == true
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Helpers
+    // =========================================================================
+
+    function isValidPermissionsMap(perms) {
+      return perms is map
+        && perms.keys().hasAll([
+          'verDirectorio', 'verTodasProformas', 'crearProforma', 'editarProforma',
+          'eliminarProforma', 'exportarPdf', 'verAjustesAsesores',
+          'verAjustesMarca', 'verCatalogoExcel', 'verContador'
+        ])
+        && perms.keys().hasOnly([
+          'verDirectorio', 'verTodasProformas', 'crearProforma', 'editarProforma',
+          'eliminarProforma', 'exportarPdf', 'verAjustesAsesores',
+          'verAjustesMarca', 'verCatalogoExcel', 'verContador'
+        ])
+        && perms.verDirectorio is bool
+        && perms.verTodasProformas is bool
+        && perms.crearProforma is bool
+        && perms.editarProforma is bool
+        && perms.eliminarProforma is bool
+        && perms.exportarPdf is bool
+        && perms.verAjustesAsesores is bool
+        && perms.verAjustesMarca is bool
+        && perms.verCatalogoExcel is bool
+        && perms.verContador is bool;
+    }
+
+    function isValidAdminDoc(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuthorizedEmail(data, emailKey) {
+      return data.keys().hasAll(['email', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && emailDocId(data.email) == emailKey
+        && data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128
+        && data.addedByUid == request.auth.uid
+        && data.addedByEmail is string && data.addedByEmail.size() >= 3 && data.addedByEmail.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamMember(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'username', 'email', 'displayName', 'role',
+          'authMethod', 'enabled', 'mustChangePassword', 'permissions',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'email', 'displayName', 'role',
+          'authMethod', 'enabled', 'mustChangePassword', 'permissions',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == uid
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 160
+        && data.role in ['admin', 'advisor']
+        && data.authMethod in ['google', 'password']
+        && data.enabled is bool
+        && data.mustChangePassword is bool
+        && isValidPermissionsMap(data.permissions)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessRequest(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'status', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 160
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBrandingAsset(data) {
+      return data.keys().hasAll(['workspaceId', 'dataUrl', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'dataUrl', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'platino'
+        && data.dataUrl is string && data.dataUrl.size() <= 450000
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMachineChunk(data) {
+      return data.keys().hasAll(['workspaceId', 'chunkIndex', 'items', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'chunkIndex', 'items', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'platino'
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 200
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 150 && data.items[0] is map
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdvisor(data, advisorId) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'ownerUid', 'nombre', 'cargo',
+          'correo', 'telefono', 'firmaDataUrl', 'color', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'ownerUid', 'nombre', 'cargo',
+          'correo', 'telefono', 'firmaDataUrl', 'color', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId == 'platino'
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == advisorId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 160
+        && data.cargo is string && data.cargo.size() <= 120
+        && data.correo is string && data.correo.size() <= 200
+        && data.telefono is string && data.telefono.size() <= 64
+        && data.firmaDataUrl is string && data.firmaDataUrl.size() <= 300000
+        && data.color is string && data.color.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data, clientId) {
+      return data.keys().hasAll([
+          'workspaceId', 'id', 'nombre', 'nombreNormalized', 'rtn', 'rtnNormalized',
+          'direccion', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'id', 'nombre', 'nombreNormalized', 'rtn', 'rtnNormalized',
+          'direccion', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId == 'platino'
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == clientId
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 240
+        && data.nombreNormalized is string && data.nombreNormalized.size() <= 240
+        && data.rtn is string && data.rtn.size() <= 64
+        && data.rtnNormalized is string && data.rtnNormalized.size() <= 64
+        && data.direccion is string && data.direccion.size() <= 400
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Match Blocks
+    // =========================================================================
+
+    match /test/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin() && resource.data.uid is string;
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminDoc(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminDoc(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'email', 'updatedAt']);
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /authorizedEmails/{emailKey} {
+      allow get: if isValidId(emailKey) && isAdmin();
+      allow list: if isAdmin() && resource.data.email is string;
+      allow create: if isValidId(emailKey) && isAdmin() && isValidAuthorizedEmail(incoming(), emailKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(emailKey) && isAdmin() && isValidAuthorizedEmail(incoming(), emailKey)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'addedByUid', 'addedByEmail', 'updatedAt']);
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    match /teamMembers/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (uid == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isAdmin() && isValidTeamMember(incoming(), uid)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            uid == request.auth.uid
+            && incoming().role == 'admin'
+            && incoming().enabled == true
+            && incoming().email.lower() == 'aramos@platino.hn'
+          ) ||
+          (
+            uid != request.auth.uid
+            && incoming().role == 'advisor'
+            && incoming().authMethod == 'password'
+          )
+        );
+      allow update: if isValidId(uid) && isSignedIn() && isValidTeamMember(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && uid == request.auth.uid
+            && incoming().role == 'admin'
+            && incoming().enabled == true
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'authMethod', 'mustChangePassword', 'permissions', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin()
+            && uid != request.auth.uid
+            && incoming().role == 'advisor'
+            && incoming().authMethod == existing().authMethod
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'username', 'enabled', 'mustChangePassword', 'permissions', 'updatedAt'
+            ])
+          ) ||
+          (
+            isEnabledMember()
+            && uid == request.auth.uid
+            && incoming().role == existing().role
+            && incoming().authMethod == existing().authMethod
+            && incoming().email == existing().email
+            && incoming().username == existing().username
+            && incoming().enabled == existing().enabled
+            && incoming().permissions == existing().permissions
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'mustChangePassword', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /accessRequests/{uid} {
+      allow get: if isValidId(uid) && isAdmin();
+      allow list: if isAdmin() && resource.data.uid is string;
+      allow create, update: if false;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /config/{docId} {
+      allow get, list: if isValidId(docId) && isEnabledMember();
+      allow create, update: if isValidId(docId) && isEnabledMember() && (
+        isAdmin() ||
+        (docId == 'counter' && hasPerm('crearProforma')) ||
+        (docId == 'branding' && hasPerm('verAjustesMarca'))
+      );
+      allow delete: if false;
+    }
+
+    match /brandingAssets/{assetId} {
+      allow get: if isValidId(assetId) && isEnabledMember();
+      allow list: if isEnabledMember() && resource.data.workspaceId == 'platino';
+      allow create: if isValidId(assetId) && assetId in ['logo', 'sello', 'banner']
+        && (isAdmin() || hasPerm('verAjustesMarca')) && isValidBrandingAsset(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(assetId) && assetId in ['logo', 'sello', 'banner']
+        && (isAdmin() || hasPerm('verAjustesMarca')) && isValidBrandingAsset(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedByUid', 'updatedAt']);
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    match /machineChunks/{chunkId} {
+      allow get: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel') || hasPerm('crearProforma') || hasPerm('editarProforma'));
+      allow list: if (isAdmin() || hasPerm('verCatalogoExcel') || hasPerm('crearProforma') || hasPerm('editarProforma')) && resource.data.workspaceId == 'platino';
+      allow create: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel')) && isValidMachineChunk(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel')) && isValidMachineChunk(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['chunkIndex', 'items', 'updatedByUid', 'updatedAt']);
+      allow delete: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel'));
+    }
+
+    match /advisors/{advisorId} {
+      allow get: if isValidId(advisorId) && isEnabledMember();
+      allow list: if isEnabledMember() && resource.data.workspaceId == 'platino';
+      allow create: if isValidId(advisorId) && (isAdmin() || hasPerm('verAjustesAsesores') || advisorId == request.auth.uid)
+        && isValidAdvisor(incoming(), advisorId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(advisorId) && (isAdmin() || hasPerm('verAjustesAsesores') || advisorId == request.auth.uid)
+        && isValidAdvisor(incoming(), advisorId)
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(advisorId) && (isAdmin() || (hasPerm('verAjustesAsesores') && existing().ownerUid == request.auth.uid));
+    }
+
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isEnabledMember();
+      allow list: if isEnabledMember() && resource.data.workspaceId == 'platino';
+      allow create: if isValidId(clientId) && isEnabledMember()
+        && isValidClient(incoming(), clientId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(clientId) && isEnabledMember()
+        && isValidClient(incoming(), clientId)
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(clientId) && isAdmin();
+    }
+
+    match /proformas/{proformaId} {
+      allow get: if isValidId(proformaId) && isEnabledMember() && (
+        resource == null ||
+        isAdmin() ||
+        existing().createdByUid == request.auth.uid
+      );
+      allow list: if isEnabledMember() && (
+        isAdmin() ||
+        resource.data.createdByUid == request.auth.uid ||
+        resource.data.estado == 'aceptada'
+      );
+      allow create: if isValidId(proformaId) && (isAdmin() || hasPerm('crearProforma'))
+        && incoming().createdByUid == request.auth.uid;
+      allow update: if isValidId(proformaId) && isEnabledMember() && (
+        isAdmin() ||
+        (hasPerm('editarProforma') && existing().createdByUid == request.auth.uid)
+      );
+      allow delete: if isValidId(proformaId) && (
+        isAdmin() ||
+        (hasPerm('eliminarProforma') && existing().createdByUid == request.auth.uid)
+      );
+    }
+  }
+}

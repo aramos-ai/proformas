@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "AdminDoc": {
+      "title": "AdminDoc",
+      "description": "Explicit admin grant document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Email address authorized by an admin to join the Platino team workspace.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "addedByUid": { "type": "string", "maxLength": 128 },
+        "addedByEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "addedByUid", "addedByEmail", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Verified team member profile with enable/disable status and granular module permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "advisor"], "maxLength": 20 },
+        "authMethod": { "type": "string", "enum": ["google", "password"], "maxLength": 20 },
+        "enabled": { "type": "boolean" },
+        "mustChangePassword": { "type": "boolean" },
+        "permissions": { "type": "object" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "displayName",
+        "role",
+        "authMethod",
+        "enabled",
+        "mustChangePassword",
+        "permissions",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Pending request submitted by a signed-in user awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "status", "createdAt", "updatedAt"]
+    },
+    "CounterConfigDoc": {
+      "title": "CounterConfigDoc",
+      "description": "Sequential correlative counter configuration for proforma numbers.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "prefix": { "type": "string", "maxLength": 16 },
+        "nextNumber": { "type": "integer" },
+        "padding": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "prefix", "nextNumber", "padding", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "BrandingConfigDoc": {
+      "title": "BrandingConfigDoc",
+      "description": "Shared company header, RTN, address, website, and footer legal note.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "empresaNombre": { "type": "string", "maxLength": 240 },
+        "marcaComercial": { "type": "string", "maxLength": 160 },
+        "empresaRtn": { "type": "string", "maxLength": 64 },
+        "empresaDireccion": { "type": "string", "maxLength": 400 },
+        "empresaWeb": { "type": "string", "maxLength": 160 },
+        "notaPie": { "type": "string", "maxLength": 400 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "empresaNombre",
+        "marcaComercial",
+        "empresaRtn",
+        "empresaDireccion",
+        "empresaWeb",
+        "notaPie",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MigrationDoc": {
+      "title": "MigrationDoc",
+      "description": "One-time sentinel marking completion of legacy local JSON migration.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "migrated": { "type": "boolean" },
+        "migratedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "migrated", "migratedByUid", "createdAt", "updatedAt"]
+    },
+    "BrandingAssetDoc": {
+      "title": "BrandingAssetDoc",
+      "description": "Compressed image asset (logo, sello, or banner) stored in its own document.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "dataUrl": { "type": "string", "maxLength": 450000 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "dataUrl", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "MachineChunkDoc": {
+      "title": "MachineChunkDoc",
+      "description": "Bounded chunk of imported machine catalog rows from Excel.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "chunkIndex": { "type": "integer" },
+        "items": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "chunkIndex", "items", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "SavedAdvisorDoc": {
+      "title": "SavedAdvisorDoc",
+      "description": "Shared commercial advisor profile including compressed digital signature.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "nombre": { "type": "string", "maxLength": 160 },
+        "cargo": { "type": "string", "maxLength": 120 },
+        "correo": { "type": "string", "maxLength": 200 },
+        "telefono": { "type": "string", "maxLength": 64 },
+        "firmaDataUrl": { "type": "string", "maxLength": 300000 },
+        "color": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "ownerUid",
+        "nombre",
+        "cargo",
+        "correo",
+        "telefono",
+        "firmaDataUrl",
+        "color",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProformaDoc": {
+      "title": "ProformaDoc",
+      "description": "Collaborative proforma invoice document synchronized in real time.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "id": { "type": "string", "maxLength": 128 },
+        "correlativo": { "type": "string", "maxLength": 64 },
+        "numeroSecuencia": { "type": "integer" },
+        "fecha": { "type": "string", "maxLength": 32 },
+        "estado": { "type": "string", "enum": ["borrador", "emitida", "aceptada", "anulada"], "maxLength": 20 },
+        "asesorNombre": { "type": "string", "maxLength": 160 },
+        "asesorCargo": { "type": "string", "maxLength": 120 },
+        "asesorCorreo": { "type": "string", "maxLength": 200 },
+        "asesorTelefono": { "type": "string", "maxLength": 64 },
+        "asesorFirmaDataUrl": { "type": "string", "maxLength": 300000 },
+        "mostrarSelloEmpresa": { "type": "boolean" },
+        "aceptadaPor": { "type": "string", "maxLength": 240 },
+        "logoDataUrl": { "type": "string", "maxLength": 450000 },
+        "selloDataUrl": { "type": "string", "maxLength": 450000 },
+        "bannerInferiorDataUrl": { "type": "string", "maxLength": 450000 },
+        "empresaNombre": { "type": "string", "maxLength": 240 },
+        "marcaComercial": { "type": "string", "maxLength": 160 },
+        "empresaRtn": { "type": "string", "maxLength": 64 },
+        "empresaDireccion": { "type": "string", "maxLength": 400 },
+        "empresaWeb": { "type": "string", "maxLength": 160 },
+        "clienteNombre": { "type": "string", "maxLength": 240 },
+        "clienteRtn": { "type": "string", "maxLength": 64 },
+        "clienteDireccion": { "type": "string", "maxLength": 400 },
+        "ordenCompraExenta": { "type": "string", "maxLength": 128 },
+        "constanciaRegistroExonerada": { "type": "string", "maxLength": 128 },
+        "registroSag": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "moneda": { "type": "string", "enum": ["L", "$"], "maxLength": 4 },
+        "tasaCambio": { "type": "string", "maxLength": 64 },
+        "descuentoRebaja": { "type": "number" },
+        "prima": { "type": "number" },
+        "primaModo": { "type": "string", "enum": ["monto", "porcentaje"], "maxLength": 20 },
+        "primaPorcentaje": { "type": "number" },
+        "observaciones": { "type": "string", "maxLength": 2000 },
+        "sonManual": { "type": "string", "maxLength": 500 },
+        "notaPie": { "type": "string", "maxLength": 400 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "lastUpdatedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "id",
+        "correlativo",
+        "numeroSecuencia",
+        "fecha",
+        "estado",
+        "asesorNombre",
+        "asesorCargo",
+        "asesorCorreo",
+        "asesorTelefono",
+        "asesorFirmaDataUrl",
+        "mostrarSelloEmpresa",
+        "aceptadaPor",
+        "logoDataUrl",
+        "selloDataUrl",
+        "bannerInferiorDataUrl",
+        "empresaNombre",
+        "marcaComercial",
+        "empresaRtn",
+        "empresaDireccion",
+        "empresaWeb",
+        "clienteNombre",
+        "clienteRtn",
+        "clienteDireccion",
+        "ordenCompraExenta",
+        "constanciaRegistroExonerada",
+        "registroSag",
+        "items",
+        "moneda",
+        "tasaCambio",
+        "descuentoRebaja",
+        "prima",
+        "primaModo",
+        "primaPorcentaje",
+        "observaciones",
+        "sonManual",
+        "notaPie",
+        "createdByUid",
+        "createdBy",
+        "lastUpdatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminDoc" },
+      "description": "Explicitly granted workspace administrators."
+    },
+    "/authorizedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Authorized teammate email addresses managed by admins."
+    },
+    "/teamMembers/{uid}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Verified team members with access to shared workspace data."
+    },
+    "/accessRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending access requests from signed-in users outside the team."
+    },
+    "/config/counter": {
+      "schema": { "$ref": "#/entities/CounterConfigDoc" },
+      "description": "Global sequential correlative counter."
+    },
+    "/config/branding": {
+      "schema": { "$ref": "#/entities/BrandingConfigDoc" },
+      "description": "Shared company header and legal note configuration."
+    },
+    "/config/migration": {
+      "schema": { "$ref": "#/entities/MigrationDoc" },
+      "description": "Migration sentinel document."
+    },
+    "/brandingAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/BrandingAssetDoc" },
+      "description": "Dedicated documents for logo, stamp, and bottom bar images."
+    },
+    "/machineChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MachineChunkDoc" },
+      "description": "Chunked machine catalog imported from Excel."
+    },
+    "/advisors/{advisorId}": {
+      "schema": { "$ref": "#/entities/SavedAdvisorDoc" },
+      "description": "Saved commercial advisor profiles and digital signatures."
+    },
+    "/proformas/{proformaId}": {
+      "schema": { "$ref": "#/entities/ProformaDoc" },
+      "description": "Proforma invoice documents with real-time multi-user sync."
+    }
+  }
+}

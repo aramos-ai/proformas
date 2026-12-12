@@ -1,0 +1,29 @@
+{
+  "id": "/?source=pwa",
+  "name": "Platino Motors — Facturas Proforma",
+  "short_name": "Platino Proformas",
+  "description": "Sistema colaborativo para crear, consultar y exportar facturas proforma de Platino Motors.",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f5f7",
+  "theme_color": "#dc2626",
+  "lang": "es-HN",
+  "categories": ["business", "productivity", "finance"],
+  "icons": [
+    {
+      "src": "/pwa-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Consultar Proformas",
+      "short_name": "Consultar",
+      "url": "/"
+    }
+  ]
+}
