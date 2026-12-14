@@ -376,19 +376,22 @@ service cloud.firestore {
     }
 
     match /advisors/{advisorId} {
-      allow get: if isValidId(advisorId) && isEnabledMember();
-      allow list: if isEnabledMember() && resource.data.workspaceId == 'platino';
-      allow create: if isValidId(advisorId) && (isAdmin() || hasPerm('verAjustesAsesores') || advisorId == request.auth.uid)
+      allow get: if isValidId(advisorId) && isEnabledMember() && (isAdmin() || advisorId == request.auth.uid);
+      allow list: if isAdmin() && resource.data.workspaceId == 'platino';
+      allow create: if isValidId(advisorId) && isEnabledMember()
+        && (isAdmin() || (advisorId == request.auth.uid && incoming().ownerUid == request.auth.uid))
         && isValidAdvisor(incoming(), advisorId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(advisorId) && (isAdmin() || hasPerm('verAjustesAsesores') || advisorId == request.auth.uid)
+      allow update: if isValidId(advisorId) && isEnabledMember()
+        && (isAdmin() || advisorId == request.auth.uid)
         && isValidAdvisor(incoming(), advisorId)
         && incoming().workspaceId == existing().workspaceId
         && incoming().id == existing().id
+        && (incoming().ownerUid == existing().ownerUid || (advisorId == request.auth.uid && incoming().ownerUid == request.auth.uid))
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
-      allow delete: if isValidId(advisorId) && (isAdmin() || (hasPerm('verAjustesAsesores') && existing().ownerUid == request.auth.uid));
+      allow delete: if isValidId(advisorId) && isAdmin();
     }
 
     match /clients/{clientId} {

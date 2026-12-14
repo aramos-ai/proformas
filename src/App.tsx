@@ -574,7 +574,10 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     payload: Omit<SavedAdvisor, 'updatedAt'>,
     applyToCurrent: boolean
   ) => {
-    const saved = await saveAdvisorProfile(payload);
+    const safePayload = isAdmin
+      ? payload
+      : { ...payload, id: currentUser?.uid || payload.id };
+    const saved = await saveAdvisorProfile(safePayload);
 
     const finalProfile: AdvisorProfile = {
       sessionId: advisor.sessionId,
@@ -596,6 +599,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     saved: SavedAdvisor,
     applyToCurrent: boolean
   ) => {
+    if (!isAdmin && saved.id !== currentUser?.uid) return;
     const nextProfile: AdvisorProfile = {
       sessionId: advisor.sessionId,
       savedAdvisorId: saved.id,
@@ -796,18 +800,6 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
                 className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0 disabled:opacity-50"
               >
                 Nueva Proforma
-              </button>
-            )}
-            {(canCreate || canEdit || canViewAdvisorsSettings) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPendingCreateAfterAdvisor(false);
-                  setAdvisorModalOpen(true);
-                }}
-                className="transition-colors hover:text-slate-900 whitespace-nowrap shrink-0"
-              >
-                Datos de Asesor
               </button>
             )}
             <button
@@ -1336,7 +1328,8 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
       <AdvisorModal
         open={advisorModalOpen}
         initialProfile={advisor}
-        savedAdvisors={advisors}
+        savedAdvisors={isAdmin ? advisors : []}
+        isAdmin={isAdmin}
         requireName={pendingCreateAfterAdvisor}
         onClose={() => {
           setPendingCreateAfterAdvisor(false);
@@ -1445,20 +1438,6 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
             <Users className="h-4 w-4" />
             <span>Clientes</span>
           </button>
-
-          {(canCreate || canEdit || canViewAdvisorsSettings) && (
-            <button
-              type="button"
-              onClick={() => {
-                setPendingCreateAfterAdvisor(false);
-                setAdvisorModalOpen(true);
-              }}
-              className="flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-slate-500 hover:text-slate-900"
-            >
-              <UserCheck className="h-4 w-4" />
-              <span>Asesor</span>
-            </button>
-          )}
 
           {canOpenAnySettings && (
             <button

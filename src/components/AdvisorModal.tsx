@@ -11,6 +11,7 @@ interface AdvisorModalProps {
   open: boolean;
   initialProfile: AdvisorProfile;
   savedAdvisors?: SavedAdvisor[];
+  isAdmin?: boolean;
   requireName?: boolean;
   onClose: () => void;
   onSave: (profile: AdvisorProfile, applyToCurrentProforma: boolean) => void;
@@ -23,6 +24,7 @@ export function AdvisorModal({
   open,
   initialProfile,
   savedAdvisors = [],
+  isAdmin = false,
   requireName = false,
   onClose,
   onSave,
@@ -207,7 +209,9 @@ export function AdvisorModal({
               Datos del Asesor
             </h2>
             <p className="text-xs text-slate-500">
-              Se guardan en ajustes para futuras proformas y colaboración en vivo.
+              {isAdmin
+                ? 'Se guardan en ajustes para futuras proformas y colaboración en vivo.'
+                : 'Configura tus datos y firma personal para tus proformas.'}
             </p>
           </div>
           {!requireName && (
@@ -223,7 +227,7 @@ export function AdvisorModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          {savedAdvisors.length > 0 && (
+          {isAdmin && savedAdvisors.length > 0 && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
               <p className="mb-1.5 text-[11px] font-semibold text-slate-700">
                 Seleccionar asesor guardado en ajustes:

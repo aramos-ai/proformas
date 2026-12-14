@@ -299,12 +299,16 @@ export function SettingsModal({
     setAdminCurrentPass('');
     setAdminNewPass('');
 
-    const matched = currentAdvisor.savedAdvisorId
-      ? advisors.find((a) => a.id === currentAdvisor.savedAdvisorId)
-      : undefined;
+    const matched = isAdmin
+      ? currentAdvisor.savedAdvisorId
+        ? advisors.find((a) => a.id === currentAdvisor.savedAdvisorId)
+        : undefined
+      : advisors.find((a) => a.id === currentUserUid) || advisors[0];
 
     loadAdvisorIntoForm({
-      id: matched?.id || currentAdvisor.savedAdvisorId || currentUserUid || '',
+      id: isAdmin
+        ? matched?.id || currentAdvisor.savedAdvisorId || currentUserUid || ''
+        : currentUserUid || matched?.id || '',
       nombre: matched?.nombre ?? currentAdvisor.nombre,
       cargo: matched?.cargo ?? (currentAdvisor.cargo || 'Asesor Comercial'),
       correo: matched?.correo ?? currentAdvisor.correo,
@@ -487,7 +491,9 @@ export function SettingsModal({
       }
       await onSaveAdvisorProfile(
         {
-          id: editingAdvisorId || currentUserUid || `adv-${Date.now()}`,
+          id: isAdmin
+            ? editingAdvisorId || currentUserUid || `adv-${Date.now()}`
+            : currentUserUid || editingAdvisorId || `adv-${Date.now()}`,
           nombre: advNombre.trim(),
           cargo: advCargo.trim() || 'Asesor Comercial',
           correo: advCorreo.trim(),
@@ -717,7 +723,11 @@ export function SettingsModal({
               }`}
             >
               <UserCheck className="h-3.5 w-3.5" />
-              <span>Asesores y Firma ({teamMembers.length > 0 ? teamMembers.length : advisors.length})</span>
+              <span>
+                {isAdmin
+                  ? `Asesores y Firma (${teamMembers.length > 0 ? teamMembers.length : advisors.length})`
+                  : 'Mi Perfil y Firma'}
+              </span>
             </button>
           )}
 
@@ -784,7 +794,8 @@ export function SettingsModal({
         <div className="flex-1 overflow-y-auto p-5">
           {activeTab === 'advisor' ? (
             <div className="space-y-5">
-              {/* Lista unificada de usuarios vinculados como asesores */}
+              {/* Lista unificada de usuarios vinculados como asesores (solo administrador) */}
+              {isAdmin && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <div>
@@ -916,6 +927,7 @@ export function SettingsModal({
                   );
                 })()}
               </div>
+              )}
 
               {/* Formulario de datos y firma del asesor */}
               <form onSubmit={handleSaveAdvisorSubmit} className="space-y-4">

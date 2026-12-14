@@ -758,32 +758,55 @@ export function useProformaSync({
       setMachines([]);
     }
 
-    const advisorsQuery = query(
-      collection(db, 'advisors'),
-      where('workspaceId', '==', WORKSPACE_ID),
-      limit(100)
-    );
-    const unsubAdvisors = onSnapshot(
-      advisorsQuery,
-      (snap) => {
-        const list: SavedAdvisor[] = snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            nombre: String(data.nombre || ''),
-            cargo: String(data.cargo || 'Asesor Comercial'),
-            correo: String(data.correo || ''),
-            telefono: String(data.telefono || ''),
-            firmaDataUrl: String(data.firmaDataUrl || ''),
-            color: String(data.color || '#dc2626'),
-            updatedAt: timestampToIso(data.updatedAt),
-          };
-        });
-        list.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
-        setAdvisors(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'advisors')
-    );
+    const unsubAdvisors = isAdmin
+      ? onSnapshot(
+          query(
+            collection(db, 'advisors'),
+            where('workspaceId', '==', WORKSPACE_ID),
+            limit(100)
+          ),
+          (snap) => {
+            const list: SavedAdvisor[] = snap.docs.map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return {
+                id: d.id,
+                nombre: String(data.nombre || ''),
+                cargo: String(data.cargo || 'Asesor Comercial'),
+                correo: String(data.correo || ''),
+                telefono: String(data.telefono || ''),
+                firmaDataUrl: String(data.firmaDataUrl || ''),
+                color: String(data.color || '#dc2626'),
+                updatedAt: timestampToIso(data.updatedAt),
+              };
+            });
+            list.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+            setAdvisors(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'advisors')
+        )
+      : onSnapshot(
+          doc(db, 'advisors', uid),
+          (snap) => {
+            if (!snap.exists()) {
+              setAdvisors([]);
+              return;
+            }
+            const data = snap.data() as Record<string, unknown>;
+            setAdvisors([
+              {
+                id: snap.id,
+                nombre: String(data.nombre || ''),
+                cargo: String(data.cargo || 'Asesor Comercial'),
+                correo: String(data.correo || ''),
+                telefono: String(data.telefono || ''),
+                firmaDataUrl: String(data.firmaDataUrl || ''),
+                color: String(data.color || '#dc2626'),
+                updatedAt: timestampToIso(data.updatedAt),
+              },
+            ]);
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `advisors/${uid}`)
+        );
 
     const clientsQuery = query(
       collection(db, 'clients'),
@@ -1556,7 +1579,8 @@ export function useProformaSync({
 
   const saveAdvisorProfile = useCallback(
     async (payload: Omit<SavedAdvisor, 'updatedAt'>): Promise<SavedAdvisor> => {
-      const id = sanitizeId(payload.id || uid || `adv-${Date.now()}`, 'adv');
+      const requestedId = isAdmin ? payload.id || uid || `adv-${Date.now()}` : uid;
+      const id = sanitizeId(requestedId, 'adv');
       const compressedFirma = payload.firmaDataUrl
         ? await compressImageDataUrl(payload.firmaDataUrl, {
             maxWidth: 720,
@@ -1583,12 +1607,15 @@ export function useProformaSync({
           await setDoc(advRef, {
             workspaceId: WORKSPACE_ID,
             id,
-            ownerUid: uid,
+            ownerUid: id === uid ? uid : uid,
             ...cleanFields,
             createdAt: serverTimestamp(),
           });
         } else {
-          await updateDoc(advRef, cleanFields);
+          await updateDoc(
+            advRef,
+            id === uid ? { ...cleanFields, ownerUid: uid } : cleanFields
+          );
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `advisors/${id}`);
@@ -1620,17 +1647,18 @@ export function useProformaSync({
         updatedAt: new Date().toISOString(),
       };
     },
-    [uid]
+    [isAdmin, uid]
   );
 
   const deleteSavedAdvisor = useCallback(async (id: string) => {
+    if (!isAdmin) return;
     const cleanId = sanitizeId(id, 'adv');
     try {
       await deleteDoc(doc(db, 'advisors', cleanId));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `advisors/${cleanId}`);
     }
-  }, []);
+  }, [isAdmin]);
 
   const saveAdminCredentials = useCallback(
     async (input: {
