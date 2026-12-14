@@ -737,7 +737,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
   }, [advisor.nombre, accountLabel]);
 
   const connectionLabel = useMemo(() => {
-    if (connectionState === 'connected') return 'Sincronizado en Firebase';
+    if (connectionState === 'connected') return 'Sincronizado en linea';
     if (connectionState === 'reconnecting') return 'Reconectando...';
     if (connectionState === 'connecting') return 'Conectando...';
     return 'Sin conexión';
