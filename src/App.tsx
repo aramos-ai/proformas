@@ -762,12 +762,12 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
             className="group flex min-w-0 shrink items-center gap-2 text-left sm:shrink-0 sm:gap-2.5"
           >
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-red-600 to-red-700 text-[11px] font-black tracking-tighter text-white shadow-xs ring-1 ring-red-700/20 transition-transform group-hover:scale-[1.03] sm:h-8 sm:w-8 sm:text-xs">
-              PM
+              AR
             </div>
             <div className="min-w-0 leading-none">
               <div className="flex items-center gap-1 sm:gap-1.5">
                 <span className="truncate text-[13px] font-extrabold tracking-tight text-slate-950 sm:text-[15px]">
-                  SOFWARE
+                  SOFTWARE
                 </span>
                 <span className="hidden xs:inline-block rounded bg-red-50 px-1 py-0.5 text-[9px] font-bold tracking-wider text-red-700 uppercase ring-1 ring-inset ring-red-600/20 sm:inline-block sm:px-1.5 sm:text-[10px]">
                   PROFORMAS

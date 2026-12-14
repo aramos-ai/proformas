@@ -511,7 +511,7 @@ export function FirebaseGate({ children }: FirebaseGateProps) {
         <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-8 text-center shadow-xs">
           <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-slate-200 border-t-red-600" />
           <p className="mt-4 text-sm font-semibold text-slate-800">
-            Conectando con Platino Proformas...
+            Conectando con Software Proformas...
           </p>
         </div>
       </div>
@@ -524,7 +524,7 @@ export function FirebaseGate({ children }: FirebaseGateProps) {
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
           <div className="text-center">
             <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-              Platino Proformas
+              Software Proformas
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
               {resetMode
@@ -602,7 +602,7 @@ export function FirebaseGate({ children }: FirebaseGateProps) {
                     autoComplete="username"
                     value={identifierInput}
                     onChange={(e) => setIdentifierInput(e.target.value)}
-                    placeholder="ej. lavila"
+                    placeholder="ej. aramos"
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-600/15"
                   />
                 </div>
