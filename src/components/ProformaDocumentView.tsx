@@ -134,7 +134,7 @@ export function ProformaDocumentView({ doc, branding }: ProformaDocumentViewProp
                 {doc.empresaNombre}
               </p>
               {doc.empresaRtn && (
-                <p className="text-[10px] text-neutral-700">R.T.N. {doc.empresaRtn}</p>
+                <p className="text-[11px] text-neutral-700">R.T.N. {doc.empresaRtn}</p>
               )}
               {doc.empresaDireccion && (
                 <p className="max-w-md text-[10px] leading-snug text-neutral-700">
@@ -187,7 +187,7 @@ export function ProformaDocumentView({ doc, branding }: ProformaDocumentViewProp
         <div className="h-[3px] w-full bg-neutral-950" />
 
         {/* Tabla datos del cliente y exoneraciones */}
-        <div className="mt-2 px-[1px] text-[10px]">
+        <div className="mt-2 px-[1px] text-[11px]">
           <div className="grid grid-cols-12 border-t border-neutral-900">
             <div className="col-span-4 border-b border-r border-neutral-900 px-2 py-1 font-bold">
               NOMBRE DEL CLIENTE:
@@ -265,15 +265,15 @@ export function ProformaDocumentView({ doc, branding }: ProformaDocumentViewProp
                 const lineTotal =
                   (Number(item.cantidad) || 0) * (Number(item.precioUnitario) || 0);
                 const specs = [
-                  item.equipo ? `Equipo: ${item.equipo}` : '',
-                  item.modelo ? `Modelo: ${item.modelo}` : '',
-                  item.anio ? `Año: ${item.anio}` : '',
-                  item.marca ? `Marca: ${item.marca}` : '',
-                  item.estadoEquipo ? `Estado: ${item.estadoEquipo}` : '',
-                  item.serie ? `Serie: ${item.serie}` : '',
-                  item.motor ? `Motor: ${item.motor}` : '',
-                  item.chassis ? `Chassis: ${item.chassis}` : '',
-                  item.color ? `Color: ${item.color}` : '',
+                  item.equipo ? `EQUIPO: ${item.equipo}` : '',
+                  item.modelo ? `MODELO: ${item.modelo}` : '',
+                  item.anio ? `AÑO: ${item.anio}` : '',
+                  item.marca ? `MARCA: ${item.marca}` : '',
+                  item.estadoEquipo ? `ESTADO: ${item.estadoEquipo}` : '',
+                  item.serie ? `SERIE: ${item.serie}` : '',
+                  item.motor ? `MOTOR: ${item.motor}` : '',
+                  item.chassis ? `CHASSIS: ${item.chassis}` : '',
+                  item.color ? `COLOR: ${item.color}` : '',
                   ...(item.especificacionesExtra
                     ? item.especificacionesExtra.split('\n').filter(Boolean)
                     : []),

@@ -227,7 +227,7 @@ export async function exportProformaToPdf(
     isMonoMid = false
   ) => {
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(7.1);
+    pdf.setFontSize(7.3);
     const lLines = pdf.splitTextToSize(label, labelColW - 3) as string[];
 
     pdf.setFont('helvetica', 'normal');
@@ -381,15 +381,15 @@ export async function exportProformaToPdf(
     const titleLines = pdf.splitTextToSize(item.descripcion || '', colDescW - 6) as string[];
 
     const specLines: string[] = [];
-    if (item.equipo) specLines.push(`Equipo: ${item.equipo}`);
-    if (item.modelo) specLines.push(`Modelo: ${item.modelo}`);
-    if (item.anio) specLines.push(`Año: ${item.anio}`);
-    if (item.marca) specLines.push(`Marca: ${item.marca}`);
+    if (item.equipo) specLines.push(`EQUIPO: ${item.equipo}`);
+    if (item.modelo) specLines.push(`MODELO: ${item.modelo}`);
+    if (item.anio) specLines.push(`AÑO: ${item.anio}`);
+    if (item.marca) specLines.push(`MARCA: ${item.marca}`);
     if (item.estadoEquipo) specLines.push(`Estado: ${item.estadoEquipo}`);
-    if (item.serie) specLines.push(`Serie: ${item.serie}`);
-    if (item.motor) specLines.push(`Motor: ${item.motor}`);
-    if (item.chassis) specLines.push(`Chassis: ${item.chassis}`);
-    if (item.color) specLines.push(`Color: ${item.color}`);
+    if (item.serie) specLines.push(`SERIE: ${item.serie}`);
+    if (item.motor) specLines.push(`MOTOR: ${item.motor}`);
+    if (item.chassis) specLines.push(`CHASSIS: ${item.chassis}`);
+    if (item.color) specLines.push(`COLOR: ${item.color}`);
     if (item.especificacionesExtra) {
       specLines.push(...item.especificacionesExtra.split('\n').filter(Boolean));
     }
