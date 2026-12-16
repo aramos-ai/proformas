@@ -117,6 +117,19 @@
         "updatedAt"
       ]
     },
+    "ExchangeRateConfigDoc": {
+      "title": "ExchangeRateConfigDoc",
+      "description": "Shared last-used exchange rate remembered across proformas.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "tasaCambio": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "tasaCambio", "updatedByUid", "createdAt", "updatedAt"]
+    },
     "MigrationDoc": {
       "title": "MigrationDoc",
       "description": "One-time sentinel marking completion of legacy local JSON migration.",
@@ -198,7 +211,7 @@
         "correlativo": { "type": "string", "maxLength": 64 },
         "numeroSecuencia": { "type": "integer" },
         "fecha": { "type": "string", "maxLength": 32 },
-        "estado": { "type": "string", "enum": ["borrador", "emitida", "aceptada", "anulada"], "maxLength": 20 },
+        "estado": { "type": "string", "enum": ["borrador", "emitida", "aceptada", "vendida", "anulada"], "maxLength": 20 },
         "asesorNombre": { "type": "string", "maxLength": 160 },
         "asesorCargo": { "type": "string", "maxLength": 120 },
         "asesorCorreo": { "type": "string", "maxLength": 200 },
@@ -280,6 +293,33 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ProformaQuoteDoc": {
+      "title": "ProformaQuoteDoc",
+      "description": "Lightweight non-PII index of machine serials/models quoted per proforma for cross-advisor conflict alerts.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "maxLength": 32 },
+        "proformaId": { "type": "string", "maxLength": 128 },
+        "correlativo": { "type": "string", "maxLength": 64 },
+        "asesorNombre": { "type": "string", "maxLength": 160 },
+        "estado": { "type": "string", "enum": ["borrador", "emitida", "aceptada", "vendida", "anulada"], "maxLength": 20 },
+        "items": { "type": "array" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "workspaceId",
+        "proformaId",
+        "correlativo",
+        "asesorNombre",
+        "estado",
+        "items",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -307,6 +347,10 @@
       "schema": { "$ref": "#/entities/BrandingConfigDoc" },
       "description": "Shared company header and legal note configuration."
     },
+    "/config/exchangeRate": {
+      "schema": { "$ref": "#/entities/ExchangeRateConfigDoc" },
+      "description": "Shared last-used exchange rate for quick proforma pricing."
+    },
     "/config/migration": {
       "schema": { "$ref": "#/entities/MigrationDoc" },
       "description": "Migration sentinel document."
@@ -326,6 +370,10 @@
     "/proformas/{proformaId}": {
       "schema": { "$ref": "#/entities/ProformaDoc" },
       "description": "Proforma invoice documents with real-time multi-user sync."
+    },
+    "/proformaQuotes/{proformaId}": {
+      "schema": { "$ref": "#/entities/ProformaQuoteDoc" },
+      "description": "Cross-advisor index of machine serials currently quoted in proformas."
     }
   }
 }

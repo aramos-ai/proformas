@@ -231,6 +231,38 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidProformaQuote(data, proformaId) {
+      return data.keys().hasAll([
+          'workspaceId', 'proformaId', 'correlativo', 'asesorNombre',
+          'estado', 'items', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'proformaId', 'correlativo', 'asesorNombre',
+          'estado', 'items', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId == 'platino'
+        && data.proformaId is string && data.proformaId.size() >= 1 && data.proformaId.size() <= 128 && data.proformaId == proformaId
+        && data.correlativo is string && data.correlativo.size() >= 1 && data.correlativo.size() <= 64
+        && data.asesorNombre is string && data.asesorNombre.size() <= 160
+        && data.estado in ['borrador', 'emitida', 'aceptada', 'vendida', 'anulada']
+        && data.items is list && data.items.size() <= 50
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExchangeRateConfig(data) {
+      return data.keys().hasAll(['workspaceId', 'tasaCambio', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'tasaCambio', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'platino'
+        && data.tasaCambio is string && data.tasaCambio.size() >= 1 && data.tasaCambio.size() <= 64
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.updatedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Match Blocks
     // =========================================================================
@@ -338,9 +370,14 @@ service cloud.firestore {
     match /config/{docId} {
       allow get, list: if isValidId(docId) && isEnabledMember();
       allow create, update: if isValidId(docId) && isEnabledMember() && (
-        isAdmin() ||
-        (docId == 'counter' && hasPerm('crearProforma')) ||
-        (docId == 'branding' && hasPerm('verAjustesMarca'))
+        (docId == 'exchangeRate' && isValidExchangeRateConfig(incoming()) && (
+          isAdmin() || hasPerm('crearProforma') || hasPerm('editarProforma')
+        )) ||
+        (docId != 'exchangeRate' && (
+          isAdmin() ||
+          (docId == 'counter' && hasPerm('crearProforma')) ||
+          (docId == 'branding' && hasPerm('verAjustesMarca'))
+        ))
       );
       allow delete: if false;
     }
@@ -367,7 +404,7 @@ service cloud.firestore {
       allow create: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel')) && isValidMachineChunk(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel')) && isValidMachineChunk(incoming())
+      allow update: if isValidId(chunkId) && (isAdmin() || hasPerm('verCatalogoExcel') || hasPerm('crearProforma') || hasPerm('editarProforma')) && isValidMachineChunk(incoming())
         && incoming().workspaceId == existing().workspaceId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -418,7 +455,7 @@ service cloud.firestore {
       allow list: if isEnabledMember() && (
         isAdmin() ||
         resource.data.createdByUid == request.auth.uid ||
-        resource.data.estado == 'aceptada'
+        resource.data.estado in ['aceptada', 'vendida']
       );
       allow create: if isValidId(proformaId) && (isAdmin() || hasPerm('crearProforma'))
         && incoming().createdByUid == request.auth.uid;
@@ -430,6 +467,29 @@ service cloud.firestore {
         isAdmin() ||
         (hasPerm('eliminarProforma') && existing().createdByUid == request.auth.uid)
       );
+    }
+
+    match /proformaQuotes/{proformaId} {
+      allow get: if isValidId(proformaId) && isEnabledMember();
+      allow list: if isEnabledMember() && resource.data.workspaceId == 'platino';
+      allow create: if isValidId(proformaId) && isEnabledMember()
+        && isValidProformaQuote(incoming(), proformaId)
+        && (isAdmin() || incoming().createdByUid == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(proformaId) && isEnabledMember()
+        && isValidProformaQuote(incoming(), proformaId)
+        && (isAdmin() || existing().createdByUid == request.auth.uid)
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().proformaId == existing().proformaId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'correlativo', 'asesorNombre', 'estado', 'items', 'updatedAt'
+        ]);
+      allow delete: if isValidId(proformaId) && isEnabledMember()
+        && (isAdmin() || existing().createdByUid == request.auth.uid);
     }
   }
 }

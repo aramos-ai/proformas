@@ -5,6 +5,7 @@ import {
   updatePassword,
 } from 'firebase/auth';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -16,6 +17,7 @@ import {
   FilePlus2,
   FileSearch,
   Pencil,
+  RefreshCw,
   Settings,
   Share2,
   ShieldCheck,
@@ -33,12 +35,13 @@ import { ProformaEditorPanel } from './components/ProformaEditorPanel.tsx';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal.tsx';
 import { isSyntheticLoginEmail } from './firebase.ts';
 import { useProformaSync } from './hooks/useProformaSync.ts';
-import type {
-  AdvisorProfile,
-  BrandingSettings,
-  CounterConfig,
-  MachineCatalogItem,
-  SavedAdvisor,
+import {
+  findItemSoldConflict,
+  type AdvisorProfile,
+  type BrandingSettings,
+  type CounterConfig,
+  type MachineCatalogItem,
+  type SavedAdvisor,
 } from './shared/proforma.ts';
 import { exportProformaToPdf } from './utils/pdfExport.ts';
 
@@ -120,11 +123,12 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
   const canViewBrandingSettings = isAdmin || perms.verAjustesMarca;
   const canViewExcelSettings = isAdmin || perms.verCatalogoExcel;
   const canViewCounter = isAdmin || perms.verContador;
+  const canOpenCatalogInventory = canViewExcelSettings || canCreate || canEdit;
   const canOpenAnySettings =
     isAdmin ||
     canViewAdvisorsSettings ||
     canViewBrandingSettings ||
-    canViewExcelSettings;
+    canOpenCatalogInventory;
 
   const [advisor, setAdvisor] = useState<AdvisorProfile>(() =>
     loadInitialAdvisor(defaultDisplayName, userEmail)
@@ -142,6 +146,12 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
   const [exporting, setExporting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [updateSuccessMsg, setUpdateSuccessMsg] = useState('');
+  const [pendingNavigation, setPendingNavigation] = useState<{
+    proformaId: string | null;
+    readOnly: boolean;
+    openNewDraft?: boolean;
+  } | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -170,7 +180,9 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     counter,
     branding,
     machines,
+    invoicedEntries,
     invoicedMachineKeys,
+    activeMachineQuotes,
     advisors,
     clients,
     teamMembers,
@@ -188,6 +200,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     saveCounter,
     saveBranding,
     saveMachines,
+    toggleMachineManualSale,
     clearMachines,
     saveAdvisorProfile,
     deleteSavedAdvisor,
@@ -198,7 +211,12 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     toggleUserEnabled,
     updateUserAccess,
     resetUserPasswordEmail,
-    flushPendingPatch,
+    hasUnsavedChanges,
+    updatingProforma,
+    saveActiveProformaChanges,
+    discardActiveProformaChanges,
+    lastExchangeRate,
+    saveLastExchangeRate,
   } = useProformaSync({
     room: currentRoom,
     advisor,
@@ -344,7 +362,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
       realName.toLowerCase() !== authContext.username.trim().toLowerCase() &&
       activeProforma.asesorNombre.trim().toLowerCase() === authContext.username.trim().toLowerCase()
     ) {
-      patchProforma({ asesorNombre: realName });
+      patchProforma({ asesorNombre: realName }, { autoSave: true });
     }
   }, [activeProforma, effectiveReadOnly, ownDisplayName, advisor.nombre, authContext.username, patchProforma]);
 
@@ -411,8 +429,22 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     }
   }, [routeState.proformaId, effectiveReadOnly, advisor.nombre]);
 
-  const navigateTo = async (proformaId: string | null, readOnly = false) => {
-    await flushPendingPatch();
+  const navigateTo = async (
+    proformaId: string | null,
+    readOnly = false,
+    skipUnsavedCheck = false
+  ) => {
+    if (
+      !skipUnsavedCheck &&
+      activeProforma &&
+      activeProforma.id !== '__draft__' &&
+      hasUnsavedChanges &&
+      !effectiveReadOnly
+    ) {
+      setPendingNavigation({ proformaId, readOnly });
+      return;
+    }
+    await discardActiveProformaChanges();
     const url = new URL(window.location.href);
     if (proformaId) {
       url.searchParams.set('proforma', proformaId);
@@ -431,14 +463,32 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     setShareMenuOpen(false);
     setShowPreview(false);
     setActionError('');
+    setUpdateSuccessMsg('');
   };
+
+  const activeProformaHasSoldConflict = useMemo(() => {
+    if (!activeProforma) return false;
+    return activeProforma.items.some(
+      (item) =>
+        findItemSoldConflict(activeProforma, item, machines, invoicedEntries).isSold
+    );
+  }, [activeProforma, machines, invoicedEntries]);
+
+  useEffect(() => {
+    if (activeProformaHasSoldConflict && showPreview) {
+      setShowPreview(false);
+      setActionError(
+        'Esta proforma contiene una máquina vendida en otra operación. Cambia la serie vendida para habilitar la previsualización y el PDF.'
+      );
+    }
+  }, [activeProformaHasSoldConflict, showPreview]);
 
   const openSettings = (preferredTab: SettingsTab = 'advisor') => {
     const isAllowed = (tab: SettingsTab) => {
       if (tab === 'advisor') return canViewAdvisorsSettings;
       if (tab === 'clients') return true;
       if (tab === 'branding') return canViewBrandingSettings;
-      if (tab === 'excel') return canViewExcelSettings;
+      if (tab === 'excel') return canOpenCatalogInventory;
       if (tab === 'team') return isAdmin;
       return false;
     };
@@ -446,7 +496,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
       ? 'advisor'
       : canViewBrandingSettings
         ? 'branding'
-        : canViewExcelSettings
+        : canOpenCatalogInventory
           ? 'excel'
           : 'team';
     setSettingsTab(isAllowed(preferredTab) ? preferredTab : fallback);
@@ -467,11 +517,17 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
 
   const handleRegisterDraft = async () => {
     if (!canCreate || !activeProforma || activeProforma.id !== '__draft__') return;
+    if (activeProformaHasSoldConflict) {
+      setActionError(
+        'Esta proforma incluye una máquina vendida. Cambia la serie de la máquina vendida antes de registrarla.'
+      );
+      return;
+    }
     setCreating(true);
     setActionError('');
     try {
       const created = await createProforma(advisor, activeProforma);
-      await navigateTo(created.correlativo, false);
+      await navigateTo(created.correlativo, false, true);
     } catch (err) {
       setActionError(
         err instanceof Error
@@ -483,9 +539,36 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     }
   };
 
+  const handleUpdateProforma = async () => {
+    if (!activeProforma || activeProforma.id === '__draft__') return;
+    if (activeProformaHasSoldConflict) {
+      setActionError(
+        'Esta proforma incluye una máquina vendida. Cambia la serie de la máquina vendida antes de actualizar.'
+      );
+      return;
+    }
+    setActionError('');
+    const res = await saveActiveProformaChanges();
+    if (res.ok) {
+      setUpdateSuccessMsg(`Proforma ${activeProforma.correlativo} actualizada correctamente.`);
+      window.setTimeout(() => setUpdateSuccessMsg(''), 3200);
+    } else {
+      setActionError(res.error || 'No se pudo actualizar la proforma.');
+    }
+  };
+
   const handleCreateNew = () => {
     if (!canCreate) {
       setActionError('Tu usuario no tiene permiso para crear nuevas proformas.');
+      return;
+    }
+    if (
+      activeProforma &&
+      activeProforma.id !== '__draft__' &&
+      hasUnsavedChanges &&
+      !effectiveReadOnly
+    ) {
+      setPendingNavigation({ proformaId: null, readOnly: false, openNewDraft: true });
       return;
     }
     if (!advisor.nombre.trim()) {
@@ -627,14 +710,17 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
   const handleSaveBranding = async (next: BrandingSettings) => {
     await saveBranding(next);
     if (activeProforma && !effectiveReadOnly) {
-      patchProforma({
-        empresaNombre: next.empresaNombre,
-        marcaComercial: next.marcaComercial,
-        empresaRtn: next.empresaRtn,
-        empresaDireccion: next.empresaDireccion,
-        empresaWeb: next.empresaWeb,
-        notaPie: next.notaPie,
-      });
+      patchProforma(
+        {
+          empresaNombre: next.empresaNombre,
+          marcaComercial: next.marcaComercial,
+          empresaRtn: next.empresaRtn,
+          empresaDireccion: next.empresaDireccion,
+          empresaWeb: next.empresaWeb,
+          notaPie: next.notaPie,
+        },
+        { autoSave: true }
+      );
     }
   };
 
@@ -653,15 +739,26 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
     if (!canDelete) return;
     await deleteProforma(id);
     if (routeState.proformaId === id) {
-      void navigateTo(null);
+      void navigateTo(null, false, true);
     }
   };
 
   const handleExportPdf = async () => {
     if (!activeProforma || !canExportPdf) return;
+    if (activeProformaHasSoldConflict) {
+      setActionError(
+        'No se puede exportar el PDF porque una máquina de esta proforma ya fue vendida. Cambia primero la serie vendida.'
+      );
+      return;
+    }
+    if (activeProforma.id !== '__draft__' && hasUnsavedChanges && !effectiveReadOnly) {
+      setActionError(
+        'Tienes cambios pendientes sin guardar. Haz clic en "Actualizar Proforma" antes de exportar el PDF.'
+      );
+      return;
+    }
     setExporting(true);
     try {
-      await flushPendingPatch();
       await exportProformaToPdf(activeProforma, branding);
     } finally {
       setExporting(false);
@@ -856,7 +953,12 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
               <button
                 type="button"
                 onClick={() => void handleRegisterDraft()}
-                disabled={creating}
+                disabled={creating || activeProformaHasSoldConflict}
+                title={
+                  activeProformaHasSoldConflict
+                    ? 'Cambia primero la serie de la máquina vendida'
+                    : undefined
+                }
                 className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 sm:px-4 sm:py-2 sm:text-xs"
               >
                 <span className="sm:hidden">{creating ? 'Guardando...' : 'Registrar'}</span>
@@ -865,20 +967,50 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
                 </span>
               </button>
             ) : activeProforma ? (
-              canExportPdf ? (
-                <button
-                  type="button"
-                  onClick={() => void handleExportPdf()}
-                  disabled={exporting}
-                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-xs"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span className="sm:hidden">{exporting ? 'PDF...' : 'PDF'}</span>
-                  <span className="hidden sm:inline">
-                    {exporting ? 'Generando PDF...' : 'Exportar PDF'}
-                  </span>
-                </button>
-              ) : null
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                {!effectiveReadOnly && hasUnsavedChanges && (
+                  <button
+                    type="button"
+                    onClick={() => void handleUpdateProforma()}
+                    disabled={updatingProforma || activeProformaHasSoldConflict}
+                    title={
+                      activeProformaHasSoldConflict
+                        ? 'Cambia primero la serie de la máquina vendida'
+                        : 'Guardar cambios realizados en la proforma'
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-3.5 sm:py-2 sm:text-xs"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${updatingProforma ? 'animate-spin' : ''}`}
+                    />
+                    <span className="sm:hidden">
+                      {updatingProforma ? '...' : 'Actualizar'}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {updatingProforma ? 'Actualizando...' : 'Actualizar'}
+                    </span>
+                  </button>
+                )}
+                {canExportPdf ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportPdf()}
+                    disabled={exporting || activeProformaHasSoldConflict}
+                    title={
+                      activeProformaHasSoldConflict
+                        ? 'Cambia primero la serie de la máquina vendida'
+                        : undefined
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50 whitespace-nowrap shrink-0 sm:gap-1.5 sm:px-4 sm:py-2 sm:text-xs"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span className="sm:hidden">{exporting ? 'PDF...' : 'PDF'}</span>
+                    <span className="hidden sm:inline">
+                      {exporting ? 'Generando PDF...' : 'Exportar PDF'}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
             ) : canCreate ? (
               <button
                 type="button"
@@ -1038,12 +1170,29 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
         </div>
       )}
 
+      {updateSuccessMsg && (
+        <div className="no-print mx-auto mt-3 max-w-[1280px] px-4 sm:px-6">
+          <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+            <span>{updateSuccessMsg}</span>
+            <button
+              type="button"
+              onClick={() => setUpdateSuccessMsg('')}
+              className="ml-3 rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Vista principal: Directorio de Consulta o Workspace de Proforma */}
       {!routeState.proformaId && !isDraftMode ? (
         <ProformaDirectoryView
           proformas={directory}
           counter={counter}
           branding={branding}
+          machines={machines}
+          invoicedEntries={invoicedEntries}
           advisorName={advisor.nombre}
           accountLabel={accountLabel}
           isAdmin={isAdmin}
@@ -1062,7 +1211,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
             setConfirmNextPass('');
             setChangePassOpen(true);
           }}
-          onDeleteProforma={(id) => void handleDeleteProforma(id)}
+          onDeleteProforma={(id) => handleDeleteProforma(id)}
         />
       ) : notFound ? (
         <div className="mx-auto mt-16 max-w-md rounded-xl border border-slate-200 bg-white p-8 text-center">
@@ -1142,8 +1291,22 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
                   ) : (
                     <button
                       type="button"
-                      onClick={() => setShowPreview(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
+                      disabled={activeProformaHasSoldConflict}
+                      title={
+                        activeProformaHasSoldConflict
+                          ? 'Cambia primero la serie de la máquina vendida para previsualizar'
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (activeProformaHasSoldConflict) {
+                          setActionError(
+                            'Cambia primero la serie de la máquina vendida para poder previsualizar esta proforma.'
+                          );
+                          return;
+                        }
+                        setShowPreview(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       <Eye className="h-3.5 w-3.5 text-red-600" />
                       <span>Mostrar</span>
@@ -1280,7 +1443,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
                     <button
                       type="button"
                       onClick={() => void handleExportPdf()}
-                      disabled={exporting}
+                      disabled={exporting || activeProformaHasSoldConflict}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
                     >
                       <Download className="h-3.5 w-3.5" />
@@ -1302,11 +1465,19 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
                   clients={clients}
                   isAdmin={isAdmin}
                   invoicedMachineKeys={invoicedMachineKeys}
+                  invoicedEntries={invoicedEntries}
+                  activeMachineQuotes={activeMachineQuotes}
                   registeringDraft={creating}
                   onRegisterDraft={() => void handleRegisterDraft()}
+                  hasUnsavedChanges={hasUnsavedChanges}
+                  updatingProforma={updatingProforma}
+                  onUpdateProforma={() => void handleUpdateProforma()}
+                  onDiscardChanges={() => void discardActiveProformaChanges()}
                   onSaveClient={upsertClientRecord}
                   canEditExcel={canViewExcelSettings}
                   canEditBranding={canViewBrandingSettings}
+                  lastExchangeRate={lastExchangeRate}
+                  onSaveLastExchangeRate={(rate) => void saveLastExchangeRate(rate)}
                   onPatch={patchProforma}
                   onAddItem={addItem}
                   onUpdateItem={updateItem}
@@ -1358,6 +1529,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
           initialTab={settingsTab}
           branding={branding}
           machines={machines}
+          invoicedEntries={invoicedEntries}
           advisors={advisors}
           clients={clients}
           currentAdvisor={advisor}
@@ -1372,6 +1544,7 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
           onClose={() => setSettingsOpen(false)}
           onSaveBranding={handleSaveBranding}
           onSaveMachines={handleSaveMachines}
+          onToggleMachineManualSale={toggleMachineManualSale}
           onClearMachines={handleClearMachines}
           onSaveAdvisorProfile={handleSaveAdvisorProfile}
           onSelectSavedAdvisor={handleSelectSavedAdvisor}
@@ -1587,6 +1760,62 @@ export default function App({ authContext }: { authContext: VerifiedMemberContex
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de confirmación cuando existen cambios sin actualizar al salir */}
+      {pendingNavigation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Cambios sin actualizar
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingNavigation(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs text-slate-700">
+              Tienes modificaciones pendientes en esta proforma que aún no se han guardado. Si sales ahora sin hacer clic en <strong>Actualizar</strong>, esos cambios se descartarán.
+            </p>
+            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setPendingNavigation(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Seguir editando
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const nav = pendingNavigation;
+                  setPendingNavigation(null);
+                  if (nav.openNewDraft) {
+                    await discardActiveProformaChanges();
+                    if (!advisor.nombre.trim()) {
+                      setPendingCreateAfterAdvisor(true);
+                      setAdvisorModalOpen(true);
+                    } else {
+                      openNewDraftRequest(advisor);
+                    }
+                  } else {
+                    await navigateTo(nav.proformaId, nav.readOnly, true);
+                  }
+                }}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                Salir sin guardar
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -36,15 +36,20 @@ import {
   formatCorrelativo,
   FULL_PERMISSIONS,
   getTodayFormatted,
+  parseExchangeRate,
   summarizeProforma,
+  type ActiveMachineQuote,
   type AdvisorProfile,
   type BrandingSettings,
   type CounterConfig,
+  type InvoicedMachineEntry,
   type MachineCatalogItem,
   type PresenceUser,
   type ProformaDocument,
   type ProformaItem,
+  type ProformaStatus,
   type ProformaSummary,
+  type QuotedMachineRef,
   type SavedAdvisor,
   type UserPermissions,
 } from '../shared/proforma.ts';
@@ -92,6 +97,38 @@ interface UseProformaSyncOptions {
 }
 
 const MACHINE_CHUNK_SIZE = 150;
+const LAST_EXCHANGE_RATE_STORAGE_KEY = 'platino_last_exchange_rate_v1';
+
+function readLocalLastExchangeRate(): string {
+  try {
+    const raw = localStorage.getItem(LAST_EXCHANGE_RATE_STORAGE_KEY) || '';
+    return parseExchangeRate(raw) > 0 ? raw.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function writeLocalLastExchangeRate(rate: string): void {
+  try {
+    if (parseExchangeRate(rate) > 0) {
+      localStorage.setItem(LAST_EXCHANGE_RATE_STORAGE_KEY, rate.trim());
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function sanitizeProformaStatus(val: unknown): ProformaStatus {
+  if (
+    val === 'emitida' ||
+    val === 'aceptada' ||
+    val === 'vendida' ||
+    val === 'anulada'
+  ) {
+    return val;
+  }
+  return 'borrador';
+}
 
 function timestampToIso(val: unknown): string {
   if (val && typeof val === 'object' && 'toDate' in val && typeof (val as Timestamp).toDate === 'function') {
@@ -138,8 +175,10 @@ function sanitizeItem(raw: Partial<ProformaItem>, idx: number): ProformaItem {
   const base = createEmptyItem(sanitizeId(String(raw.id || `item-${Date.now()}-${idx}`), 'item'));
   const qty = Number(raw.cantidad);
   const price = Number(raw.precioUnitario);
+  const listUsd = Number(raw.precioListaUsd);
+  const catId = clampStr(raw.catalogMachineId || '', 128).trim();
   const aplica = raw.aplicaIsv;
-  return {
+  const item: ProformaItem = {
     ...base,
     cantidad: Number.isFinite(qty) && qty >= 0 ? qty : 1,
     descripcion: clampStr(raw.descripcion, 2000),
@@ -157,6 +196,35 @@ function sanitizeItem(raw: Partial<ProformaItem>, idx: number): ProformaItem {
     precioUnitario: Number.isFinite(price) && price >= 0 ? price : 0,
     aplicaIsv: aplica === '15' || aplica === '18' || aplica === 'exento' || aplica === 'exonerado' ? aplica : '15',
   };
+  if (Number.isFinite(listUsd) && listUsd > 0) {
+    item.precioListaUsd = listUsd;
+  }
+  if (catId) {
+    item.catalogMachineId = catId;
+  }
+  return item;
+}
+
+function sanitizeCatalogMachine(m: Partial<MachineCatalogItem>, idx: number): MachineCatalogItem {
+  return {
+    id: clampStr(m.id || `mac-${Date.now()}-${idx}`, 128),
+    equipo: clampStr(m.equipo || '', 200).trim(),
+    modelo: clampStr(m.modelo || '', 200).trim(),
+    anio: clampStr(m.anio || '', 32).trim(),
+    marca: clampStr(m.marca || '', 120).trim(),
+    estadoEquipo: clampStr(m.estadoEquipo || '', 120).trim(),
+    serie: clampStr(m.serie || '', 160).trim(),
+    motor: clampStr(m.motor || '', 160).trim(),
+    chassis: clampStr(m.chassis || '', 160).trim(),
+    color: clampStr(m.color || '', 120).trim(),
+    ubicacion: clampStr(m.ubicacion || '', 120).trim(),
+    descripcion: clampStr(m.descripcion || '', 1500).trim(),
+    precioUnitario: Number(m.precioUnitario) || 0,
+    vendidaManual: Boolean(m.vendidaManual),
+    vendidaNota: clampStr(m.vendidaNota || '', 240).trim(),
+    vendidaFecha: clampStr(m.vendidaFecha || '', 32).trim(),
+    vendidaPor: clampStr(m.vendidaPor || '', 160).trim(),
+  };
 }
 
 function sanitizeProformaFromDoc(data: Record<string, unknown>, id: string): ProformaDocument {
@@ -169,10 +237,7 @@ function sanitizeProformaFromDoc(data: Record<string, unknown>, id: string): Pro
     correlativo: clampStr(data.correlativo || id, 64),
     numeroSecuencia: Number(data.numeroSecuencia) || 1,
     fecha: clampStr(data.fecha || getTodayFormatted(), 32),
-    estado:
-      data.estado === 'emitida' || data.estado === 'aceptada' || data.estado === 'anulada'
-        ? data.estado
-        : 'borrador',
+    estado: sanitizeProformaStatus(data.estado),
     asesorNombre: clampStr(data.asesorNombre, 160),
     asesorCargo: clampStr(data.asesorCargo || 'Asesor Comercial', 120),
     asesorCorreo: clampStr(data.asesorCorreo, 200),
@@ -229,10 +294,7 @@ function buildProformaWritePayload(
     correlativo: clampStr(docData.correlativo, 64),
     numeroSecuencia: Math.max(1, Math.floor(Number(docData.numeroSecuencia) || 1)),
     fecha: clampStr(docData.fecha || getTodayFormatted(), 32),
-    estado:
-      docData.estado === 'emitida' || docData.estado === 'aceptada' || docData.estado === 'anulada'
-        ? docData.estado
-        : 'borrador',
+    estado: sanitizeProformaStatus(docData.estado),
     asesorNombre: clampStr(docData.asesorNombre, 160),
     asesorCargo: clampStr(docData.asesorCargo || 'Asesor Comercial', 120),
     asesorCorreo: clampStr(docData.asesorCorreo, 200),
@@ -313,11 +375,21 @@ export function useProformaSync({
     bannerInferiorDataUrl: '',
   });
   const [machines, setMachines] = useState<MachineCatalogItem[]>([]);
-  const [invoicedMachineKeys, setInvoicedMachineKeys] = useState<string[]>([]);
+  const [invoicedEntries, setInvoicedEntries] = useState<InvoicedMachineEntry[]>([]);
+  const invoicedMachineKeys = useMemo(
+    () => Array.from(new Set(invoicedEntries.map((e) => e.key))),
+    [invoicedEntries]
+  );
+  const [rawProformaQuotes, setRawProformaQuotes] = useState<ActiveMachineQuote[]>([]);
   const [advisors, setAdvisors] = useState<SavedAdvisor[]>([]);
   const [clients, setClients] = useState<SavedClientRecord[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMemberRecord[]>([]);
   const [ownDisplayName, setOwnDisplayName] = useState<string>('');
+  const [lastExchangeRate, setLastExchangeRate] = useState<string>(() =>
+    readLocalLastExchangeRate()
+  );
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [updatingProforma, setUpdatingProforma] = useState<boolean>(false);
 
   const branding: BrandingSettings = useMemo(
     () => ({
@@ -326,6 +398,25 @@ export function useProformaSync({
     }),
     [brandingText, brandingImages]
   );
+
+  const activeMachineQuotes = useMemo<ActiveMachineQuote[]>(() => {
+    const map = new Map<string, ActiveMachineQuote>();
+    for (const q of rawProformaQuotes) {
+      map.set(q.proformaId, q);
+    }
+    for (const d of directory) {
+      if (!map.has(d.id) && (d.estado === 'borrador' || d.estado === 'emitida') && d.quotedItems?.length) {
+        map.set(d.id, {
+          proformaId: d.id,
+          correlativo: d.correlativo,
+          asesorNombre: d.asesorNombre,
+          estado: d.estado,
+          items: d.quotedItems,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [rawProformaQuotes, directory]);
 
   const advisorRef = useRef(advisor);
   advisorRef.current = advisor;
@@ -340,6 +431,7 @@ export function useProformaSync({
   const pendingProformaIdRef = useRef<string | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
   const migrationStartedRef = useRef(false);
+  const backfilledQuotesRef = useRef<Set<string>>(new Set());
 
   const presence: PresenceUser[] = useMemo(
     () => [
@@ -450,7 +542,81 @@ export function useProformaSync({
     }
   }, []);
 
-  const flushPendingPatch = useCallback(async () => {
+  const syncProformaQuoteFromDoc = useCallback(
+    async (docData: ProformaDocument, ownerUid: string) => {
+      if (!docData.id || docData.id === '__draft__') return;
+      const quoteItems: QuotedMachineRef[] = docData.items
+        .filter((i) => i.serie.trim() || i.modelo.trim() || i.chassis.trim())
+        .slice(0, 50)
+        .map((i) => ({
+          serie: clampStr(i.serie.trim(), 160),
+          modelo: clampStr(i.modelo.trim(), 200),
+          chassis: clampStr(i.chassis.trim(), 160),
+        }));
+      const quoteRef = doc(db, 'proformaQuotes', sanitizeId(docData.id, 'PLAM'));
+      try {
+        const snap = await getDoc(quoteRef);
+        if (snap.exists()) {
+          await updateDoc(quoteRef, {
+            correlativo: clampStr(docData.correlativo, 64),
+            asesorNombre: clampStr(docData.asesorNombre, 160),
+            estado: sanitizeProformaStatus(docData.estado),
+            items: quoteItems,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(quoteRef, {
+            workspaceId: WORKSPACE_ID,
+            proformaId: sanitizeId(docData.id, 'PLAM'),
+            correlativo: clampStr(docData.correlativo, 64),
+            asesorNombre: clampStr(docData.asesorNombre, 160),
+            estado: sanitizeProformaStatus(docData.estado),
+            items: quoteItems,
+            createdByUid: clampStr(ownerUid || uid, 128),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        console.warn('No se pudo sincronizar índice de cotizaciones:', err);
+      }
+    },
+    [uid]
+  );
+
+  const saveLastExchangeRate = useCallback(
+    async (rateStr: string) => {
+      const clean = clampStr(rateStr, 64).trim();
+      if (parseExchangeRate(clean) <= 0) return;
+      setLastExchangeRate(clean);
+      writeLocalLastExchangeRate(clean);
+      if (!uid) return;
+      const rateRef = doc(db, 'config', 'exchangeRate');
+      try {
+        const snap = await getDoc(rateRef);
+        if (snap.exists()) {
+          await updateDoc(rateRef, {
+            tasaCambio: clean,
+            updatedByUid: uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(rateRef, {
+            workspaceId: WORKSPACE_ID,
+            tasaCambio: clean,
+            updatedByUid: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Fallback local ya almacenado si las reglas restringen escritura
+      }
+    },
+    [uid]
+  );
+
+  const flushPendingPatch = useCallback(async (): Promise<boolean> => {
     if (debounceTimerRef.current) {
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
@@ -458,9 +624,10 @@ export function useProformaSync({
 
     const proformaId = pendingProformaIdRef.current;
     const rawPatch = pendingFieldsRef.current;
-    if (!proformaId || Object.keys(rawPatch).length === 0) return;
-
-    pendingFieldsRef.current = {};
+    if (!proformaId || Object.keys(rawPatch).length === 0) {
+      setHasUnsavedChanges(false);
+      return true;
+    }
 
     const cleanPatch: Record<string, unknown> = { ...rawPatch };
     delete cleanPatch.id;
@@ -519,6 +686,9 @@ export function useProformaSync({
       delete cleanPatch.estado;
     }
 
+    const shouldSyncQuote =
+      'items' in rawPatch || 'estado' in rawPatch || 'asesorNombre' in rawPatch;
+
     const proformaRef = doc(db, 'proformas', proformaId);
     try {
       if (Object.keys(cleanPatch).length > 0) {
@@ -535,16 +705,43 @@ export function useProformaSync({
           updatedAt: serverTimestamp(),
         });
       }
+      pendingFieldsRef.current = {};
+      setHasUnsavedChanges(false);
+      if (
+        typeof cleanPatch.tasaCambio === 'string' &&
+        parseExchangeRate(cleanPatch.tasaCambio) > 0
+      ) {
+        void saveLastExchangeRate(cleanPatch.tasaCambio);
+      }
+      if (shouldSyncQuote) {
+        const current = activeProformaRef.current;
+        if (current && current.id === proformaId) {
+          void syncProformaQuoteFromDoc(current, uid);
+        } else {
+          const snap = await getDoc(proformaRef);
+          if (snap.exists()) {
+            const raw = snap.data() as Record<string, unknown>;
+            const sanitized = sanitizeProformaFromDoc(raw, snap.id);
+            void syncProformaQuoteFromDoc(
+              sanitized,
+              String(raw.createdByUid || uid)
+            );
+          }
+        }
+      }
+      return true;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `proformas/${proformaId}`);
+      return false;
     }
-  }, [userEmail]);
+  }, [saveLastExchangeRate, syncProformaQuoteFromDoc, uid, userEmail]);
 
   const scheduleFlush = useCallback(
-    (proformaId: string, fields: Record<string, unknown>, immediate = false) => {
+    (proformaId: string, fields: Record<string, unknown>, autoSave = false) => {
       if (proformaId === '__draft__') return;
       if (pendingProformaIdRef.current && pendingProformaIdRef.current !== proformaId) {
-        void flushPendingPatch();
+        pendingFieldsRef.current = {};
+        setHasUnsavedChanges(false);
       }
       pendingProformaIdRef.current = proformaId;
       pendingFieldsRef.current = {
@@ -553,17 +750,67 @@ export function useProformaSync({
       };
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
       }
-      if (immediate) {
+      if (autoSave) {
         void flushPendingPatch();
       } else {
-        debounceTimerRef.current = window.setTimeout(() => {
-          void flushPendingPatch();
-        }, 700);
+        setHasUnsavedChanges(true);
       }
     },
     [flushPendingPatch]
   );
+
+  const saveActiveProformaChanges = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    setUpdatingProforma(true);
+    try {
+      const ok = await flushPendingPatch();
+      return ok
+        ? { ok: true }
+        : { ok: false, error: 'No se pudieron guardar los cambios en la proforma.' };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo actualizar la proforma.',
+      };
+    } finally {
+      setUpdatingProforma(false);
+    }
+  }, [flushPendingPatch]);
+
+  const discardActiveProformaChanges = useCallback(async () => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const current = activeProformaRef.current;
+    pendingFieldsRef.current = {};
+    pendingProformaIdRef.current = null;
+    setHasUnsavedChanges(false);
+
+    if (current && current.id !== '__draft__') {
+      try {
+        const snap = await getDoc(doc(db, 'proformas', sanitizeId(current.id, 'PLAM')));
+        if (snap.exists()) {
+          const restored = sanitizeProformaFromDoc(
+            snap.data() as Record<string, unknown>,
+            snap.id
+          );
+          if (activeProformaRef.current?.id === current.id) {
+            setActiveProforma(restored);
+          }
+        }
+      } catch {
+        // Ignorar error al restaurar si la proforma fue eliminada o se cerró
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!uid || !isAdmin || migrationStartedRef.current) return;
@@ -701,6 +948,21 @@ export function useProformaSync({
       (err) => handleFirestoreError(err, OperationType.GET, 'config/branding')
     );
 
+    const unsubExchangeRate = onSnapshot(
+      doc(db, 'config', 'exchangeRate'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as { tasaCambio?: string };
+          const clean = clampStr(d.tasaCambio || '', 64).trim();
+          if (clean && parseExchangeRate(clean) > 0) {
+            setLastExchangeRate(clean);
+            writeLocalLastExchangeRate(clean);
+          }
+        }
+      },
+      () => {}
+    );
+
     const assetsQuery = query(
       collection(db, 'brandingAssets'),
       where('workspaceId', '==', WORKSPACE_ID),
@@ -747,7 +1009,9 @@ export function useProformaSync({
           const flat: MachineCatalogItem[] = [];
           for (const c of chunks) {
             if (Array.isArray(c.items)) {
-              flat.push(...c.items);
+              for (const rawItem of c.items) {
+                flat.push(sanitizeCatalogMachine(rawItem, flat.length));
+              }
             }
           }
           setMachines(flat);
@@ -850,6 +1114,7 @@ export function useProformaSync({
     return () => {
       unsubCounter();
       unsubBranding();
+      unsubExchangeRate();
       unsubAssets();
       unsubMachines?.();
       unsubAdvisors();
@@ -919,29 +1184,80 @@ export function useProformaSync({
     if (!uid) return;
     setNotFound(false);
 
-    // Suscripción ligera para detectar series/chassis ya facturados (aceptadas) y bloquear su selección
+    // Suscripción ligera para detectar series/chassis ya vendidos o aceptados y bloquear su selección
     const invoicedQuery = query(
       collection(db, 'proformas'),
       where('workspaceId', '==', WORKSPACE_ID),
-      where('estado', '==', 'aceptada'),
+      where('estado', 'in', ['aceptada', 'vendida']),
       limit(200)
     );
     const unsubInvoiced = onSnapshot(
       invoicedQuery,
       (snap) => {
-        const keys = new Set<string>();
+        const entries: InvoicedMachineEntry[] = [];
         for (const d of snap.docs) {
-          const data = d.data() as { items?: Array<Partial<ProformaItem>> };
+          const data = d.data() as {
+            correlativo?: string;
+            asesorNombre?: string;
+            items?: Array<Partial<ProformaItem>>;
+          };
+          const correlativo = String(data.correlativo || d.id);
+          const asesorNombre = String(data.asesorNombre || '');
           if (Array.isArray(data.items)) {
             for (const it of data.items) {
               const s = String(it.serie || '').trim().toLowerCase();
               const ch = String(it.chassis || '').trim().toLowerCase();
-              if (s) keys.add(`serie:${s}`);
-              if (ch) keys.add(`chassis:${ch}`);
+              if (s) {
+                entries.push({
+                  key: `serie:${s}`,
+                  proformaId: d.id,
+                  correlativo,
+                  asesorNombre,
+                });
+              }
+              if (ch) {
+                entries.push({
+                  key: `chassis:${ch}`,
+                  proformaId: d.id,
+                  correlativo,
+                  asesorNombre,
+                });
+              }
             }
           }
         }
-        setInvoicedMachineKeys(Array.from(keys));
+        setInvoicedEntries(entries);
+      },
+      () => {}
+    );
+
+    // Suscripción compartida (sin PII) de máquinas ya cotizadas en proformas activas de todo el equipo
+    const quotesQuery = query(
+      collection(db, 'proformaQuotes'),
+      where('workspaceId', '==', WORKSPACE_ID),
+      limit(250)
+    );
+    const unsubQuotes = onSnapshot(
+      quotesQuery,
+      (snap) => {
+        const quotes: ActiveMachineQuote[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const rawItems = Array.isArray(data.items)
+            ? (data.items as Array<Partial<QuotedMachineRef>>)
+            : [];
+          return {
+            proformaId: String(data.proformaId || d.id),
+            correlativo: String(data.correlativo || d.id),
+            asesorNombre: String(data.asesorNombre || ''),
+            estado: sanitizeProformaStatus(data.estado),
+            items: rawItems.map((it) => ({
+              serie: String(it.serie || '').trim(),
+              modelo: String(it.modelo || '').trim(),
+              chassis: String(it.chassis || '').trim(),
+            })),
+          };
+        });
+        setRawProformaQuotes(quotes);
       },
       () => {}
     );
@@ -952,6 +1268,7 @@ export function useProformaSync({
         setConnectionState('connected');
         return () => {
           unsubInvoiced();
+          unsubQuotes();
         };
       }
 
@@ -972,17 +1289,34 @@ export function useProformaSync({
         dirQuery,
         (snap) => {
           setConnectionState('connected');
-          const docs = snap.docs
-            .map((d) => sanitizeProformaFromDoc(d.data() as Record<string, unknown>, d.id))
-            .sort((a, b) => b.numeroSecuencia - a.numeroSecuencia)
-            .map(summarizeProforma);
-          setDirectory(docs);
+          const parsedDocs = snap.docs
+            .map((d) => ({
+              doc: sanitizeProformaFromDoc(d.data() as Record<string, unknown>, d.id),
+              ownerUid: String((d.data() as { createdByUid?: string }).createdByUid || uid),
+            }))
+            .sort((a, b) => b.doc.numeroSecuencia - a.doc.numeroSecuencia);
+
+          if (isAdmin) {
+            for (const entry of parsedDocs) {
+              if (
+                !backfilledQuotesRef.current.has(entry.doc.id) &&
+                (entry.doc.estado === 'borrador' || entry.doc.estado === 'emitida') &&
+                entry.doc.items.some((i) => i.serie.trim() || i.chassis.trim())
+              ) {
+                backfilledQuotesRef.current.add(entry.doc.id);
+                void syncProformaQuoteFromDoc(entry.doc, entry.ownerUid);
+              }
+            }
+          }
+
+          setDirectory(parsedDocs.map((entry) => summarizeProforma(entry.doc)));
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'proformas')
       );
       return () => {
         unsubDir();
         unsubInvoiced();
+        unsubQuotes();
       };
     }
 
@@ -991,6 +1325,7 @@ export function useProformaSync({
       setConnectionState('connected');
       return () => {
         unsubInvoiced();
+        unsubQuotes();
       };
     }
 
@@ -1031,9 +1366,16 @@ export function useProformaSync({
     );
 
     return () => {
-      void flushPendingPatch();
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      pendingFieldsRef.current = {};
+      pendingProformaIdRef.current = null;
+      setHasUnsavedChanges(false);
       unsubDoc();
       unsubInvoiced();
+      unsubQuotes();
     };
   }, [
     uid,
@@ -1041,13 +1383,13 @@ export function useProformaSync({
     isAdmin,
     permissions.verDirectorio,
     permissions.verTodasProformas,
-    flushPendingPatch,
+    syncProformaQuoteFromDoc,
   ]);
 
   const syncAdvisorPresence = useCallback((_updated: AdvisorProfile) => {}, []);
 
   const patchProforma = useCallback(
-    (patch: Partial<ProformaDocument>) => {
+    (patch: Partial<ProformaDocument>, options?: { autoSave?: boolean }) => {
       const current = activeProformaRef.current;
       if (!current) return;
       const updatedAt = new Date().toISOString();
@@ -1064,8 +1406,11 @@ export function useProformaSync({
           : prev
       );
 
-      const immediate = 'estado' in patch && Object.keys(patch).length === 1;
-      scheduleFlush(current.id, patch as Record<string, unknown>, immediate);
+      scheduleFlush(
+        current.id,
+        patch as Record<string, unknown>,
+        Boolean(options?.autoSave)
+      );
     },
     [scheduleFlush, userEmail]
   );
@@ -1082,7 +1427,7 @@ export function useProformaSync({
       setActiveProforma((prev) =>
         prev ? { ...prev, items: nextItems, updatedAt, lastUpdatedBy: updatedBy } : prev
       );
-      scheduleFlush(current.id, { items: nextItems }, true);
+      scheduleFlush(current.id, { items: nextItems }, false);
     },
     [scheduleFlush, userEmail]
   );
@@ -1115,7 +1460,7 @@ export function useProformaSync({
       setActiveProforma((prev) =>
         prev ? { ...prev, items: nextItems, updatedAt, lastUpdatedBy: updatedBy } : prev
       );
-      scheduleFlush(current.id, { items: nextItems }, true);
+      scheduleFlush(current.id, { items: nextItems }, false);
     },
     [scheduleFlush, userEmail]
   );
@@ -1160,7 +1505,7 @@ export function useProformaSync({
         registroSag: '',
         items: [createEmptyItem(`item-${Date.now()}`)],
         moneda: 'L',
-        tasaCambio: '',
+        tasaCambio: lastExchangeRate || '',
         descuentoRebaja: 0,
         prima: 0,
         primaModo: 'monto',
@@ -1177,7 +1522,7 @@ export function useProformaSync({
       setActiveProforma(draft);
       return draft;
     },
-    [branding, counter.nextNumber, counter.padding, counter.prefix, userEmail]
+    [branding, counter.nextNumber, counter.padding, counter.prefix, lastExchangeRate, userEmail]
   );
 
   const createProforma = useCallback(
@@ -1200,10 +1545,10 @@ export function useProformaSync({
           : '';
 
       const counterRef = doc(db, 'config', 'counter');
-      let createdDoc: ProformaDocument | null = null;
+      let createdDoc: ProformaDocument;
 
       try {
-        await runTransaction(db, async (tx) => {
+        createdDoc = await runTransaction(db, async (tx): Promise<ProformaDocument> => {
           // Lee siempre el contador actual en Firestore: si otro usuario registró una proforma
           // mientras se llenaba el formulario, automáticamente avanza al siguiente número libre.
           const counterSnap = await tx.get(counterRef);
@@ -1295,19 +1640,20 @@ export function useProformaSync({
             doc(db, 'proformas', correlativo),
             buildProformaWritePayload(finalDoc, uid, true)
           );
-          createdDoc = finalDoc;
+          return finalDoc;
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, 'proformas');
       }
 
-      if (!createdDoc) {
-        throw new Error('No se pudo registrar la proforma');
+      if (parseExchangeRate(createdDoc.tasaCambio) > 0) {
+        void saveLastExchangeRate(createdDoc.tasaCambio);
       }
+      void syncProformaQuoteFromDoc(createdDoc, uid);
       setActiveProforma(createdDoc);
       return createdDoc;
     },
-    [branding, uid, userEmail]
+    [branding, saveLastExchangeRate, syncProformaQuoteFromDoc, uid, userEmail]
   );
 
   const getProformaById = useCallback(async (id: string): Promise<ProformaDocument | null> => {
@@ -1329,6 +1675,11 @@ export function useProformaSync({
     const cleanId = sanitizeId(id, 'PLAM');
     try {
       await deleteDoc(doc(db, 'proformas', cleanId));
+      try {
+        await deleteDoc(doc(db, 'proformaQuotes', cleanId));
+      } catch {
+        // Ignore if quote index doesn't exist
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `proformas/${cleanId}`);
     }
@@ -1478,20 +1829,9 @@ export function useProformaSync({
 
   const saveMachines = useCallback(
     async (nextMachines: MachineCatalogItem[], mode: 'replace' | 'append') => {
-      const sanitized: MachineCatalogItem[] = nextMachines.map((m, idx) => ({
-        id: m.id || `mac-${Date.now()}-${idx}`,
-        equipo: clampStr(m.equipo, 200).trim(),
-        modelo: clampStr(m.modelo, 200).trim(),
-        anio: clampStr(m.anio, 32).trim(),
-        marca: clampStr(m.marca, 120).trim(),
-        estadoEquipo: clampStr(m.estadoEquipo, 120).trim(),
-        serie: clampStr(m.serie, 160).trim(),
-        motor: clampStr(m.motor, 160).trim(),
-        chassis: clampStr(m.chassis, 160).trim(),
-        color: clampStr(m.color, 120).trim(),
-        descripcion: clampStr(m.descripcion || '', 1500).trim(),
-        precioUnitario: Number(m.precioUnitario) || 0,
-      }));
+      const sanitized: MachineCatalogItem[] = nextMachines.map((m, idx) =>
+        sanitizeCatalogMachine(m, idx)
+      );
 
       let merged = sanitized;
       if (mode === 'append') {
@@ -1500,7 +1840,15 @@ export function useProformaSync({
           byKey.set(`${item.modelo.toLowerCase()}::${item.serie.toLowerCase()}`, item);
         }
         for (const item of sanitized) {
-          byKey.set(`${item.modelo.toLowerCase()}::${item.serie.toLowerCase()}`, item);
+          const key = `${item.modelo.toLowerCase()}::${item.serie.toLowerCase()}`;
+          const prev = byKey.get(key);
+          byKey.set(key, {
+            ...item,
+            vendidaManual: item.vendidaManual || Boolean(prev?.vendidaManual),
+            vendidaNota: item.vendidaManual ? item.vendidaNota : prev?.vendidaNota || '',
+            vendidaFecha: item.vendidaManual ? item.vendidaFecha : prev?.vendidaFecha || '',
+            vendidaPor: item.vendidaManual ? item.vendidaPor : prev?.vendidaPor || '',
+          });
         }
         merged = Array.from(byKey.values());
       }
@@ -1556,6 +1904,79 @@ export function useProformaSync({
       }
     },
     [machines, uid]
+  );
+
+  const toggleMachineManualSale = useCallback(
+    async (
+      machineId: string,
+      sold: boolean,
+      nota?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!uid) {
+        return { ok: false, error: 'Sesión no autenticada.' };
+      }
+      try {
+        const chunksSnap = await getDocs(
+          query(
+            collection(db, 'machineChunks'),
+            where('workspaceId', '==', WORKSPACE_ID),
+            limit(50)
+          )
+        );
+
+        let targetChunkRef = null;
+        let targetChunkIndex = 0;
+        let updatedItems: MachineCatalogItem[] | null = null;
+
+        for (const chunkDoc of chunksSnap.docs) {
+          const data = chunkDoc.data() as {
+            chunkIndex?: number;
+            items?: Array<Partial<MachineCatalogItem>>;
+          };
+          const items = Array.isArray(data.items)
+            ? data.items.map((it, idx) => sanitizeCatalogMachine(it, idx))
+            : [];
+          const foundIdx = items.findIndex((it) => it.id === machineId);
+          if (foundIdx !== -1) {
+            targetChunkRef = chunkDoc.ref;
+            targetChunkIndex = Number(data.chunkIndex) || 0;
+            items[foundIdx] = {
+              ...items[foundIdx],
+              vendidaManual: sold,
+              vendidaNota: sold ? clampStr((nota || '').trim(), 240) : '',
+              vendidaFecha: sold ? getTodayFormatted() : '',
+              vendidaPor: sold
+                ? clampStr(advisorRef.current.nombre || userEmail || 'Asesor', 160)
+                : '',
+            };
+            updatedItems = items;
+            break;
+          }
+        }
+
+        if (!targetChunkRef || !updatedItems) {
+          return {
+            ok: false,
+            error: 'No se encontró la máquina seleccionada en el inventario.',
+          };
+        }
+
+        await updateDoc(targetChunkRef, {
+          chunkIndex: targetChunkIndex,
+          items: updatedItems,
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+        return { ok: true };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, 'machineChunks');
+        return {
+          ok: false,
+          error: 'No se pudo actualizar el estado de venta en el catálogo.',
+        };
+      }
+    },
+    [uid, userEmail]
   );
 
   const clearMachines = useCallback(async () => {
@@ -2008,11 +2429,15 @@ export function useProformaSync({
     counter,
     branding,
     machines,
+    invoicedEntries,
     invoicedMachineKeys,
+    activeMachineQuotes,
     advisors,
     clients,
     teamMembers,
     ownDisplayName,
+    lastExchangeRate,
+    saveLastExchangeRate,
     syncAdvisorPresence,
     patchProforma,
     addItem,
@@ -2026,6 +2451,7 @@ export function useProformaSync({
     saveCounter,
     saveBranding,
     saveMachines,
+    toggleMachineManualSale,
     clearMachines,
     saveAdvisorProfile,
     deleteSavedAdvisor,
@@ -2037,5 +2463,9 @@ export function useProformaSync({
     updateUserAccess,
     resetUserPasswordEmail,
     flushPendingPatch,
+    hasUnsavedChanges,
+    updatingProforma,
+    saveActiveProformaChanges,
+    discardActiveProformaChanges,
   };
 }

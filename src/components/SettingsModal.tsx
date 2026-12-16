@@ -32,10 +32,13 @@ import type {
 import {
   DEFAULT_ADVISOR_PERMISSIONS,
   DEFAULT_BRANDING,
+  formatMoney,
   FULL_PERMISSIONS,
+  isCatalogMachineManualOrStatusSold,
   READONLY_PERMISSIONS,
   type AdvisorProfile,
   type BrandingSettings,
+  type InvoicedMachineEntry,
   type MachineCatalogItem,
   type SavedAdvisor,
   type UserPermissions,
@@ -81,6 +84,7 @@ interface SettingsModalProps {
   initialTab?: SettingsTab;
   branding: BrandingSettings;
   machines: MachineCatalogItem[];
+  invoicedEntries?: InvoicedMachineEntry[];
   advisors: SavedAdvisor[];
   clients?: SavedClientRecord[];
   currentAdvisor: AdvisorProfile;
@@ -98,6 +102,11 @@ interface SettingsModalProps {
     next: MachineCatalogItem[],
     mode: 'replace' | 'append'
   ) => Promise<void>;
+  onToggleMachineManualSale?: (
+    machineId: string,
+    sold: boolean,
+    nota?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onClearMachines: () => Promise<void>;
   onSaveAdvisorProfile: (
     payload: Omit<SavedAdvisor, 'updatedAt'>,
@@ -159,6 +168,7 @@ export function SettingsModal({
   initialTab = 'advisor',
   branding,
   machines,
+  invoicedEntries = [],
   advisors,
   clients = [],
   currentAdvisor,
@@ -173,6 +183,7 @@ export function SettingsModal({
   onClose,
   onSaveBranding,
   onSaveMachines,
+  onToggleMachineManualSale,
   onClearMachines,
   onSaveAdvisorProfile,
   onSelectSavedAdvisor,
@@ -187,7 +198,9 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const canSeeAdvisorTab = isAdmin || permissions.verAjustesAsesores;
   const canSeeBrandingTab = isAdmin || permissions.verAjustesMarca;
-  const canSeeExcelTab = isAdmin || permissions.verCatalogoExcel;
+  const canEditExcel = isAdmin || permissions.verCatalogoExcel;
+  const canSeeExcelTab =
+    canEditExcel || permissions.crearProforma || permissions.editarProforma;
   const canSeeTeamTab = isAdmin;
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -214,13 +227,16 @@ export function SettingsModal({
   const [savingBranding, setSavingBranding] = useState(false);
   const [brandingSavedMsg, setBrandingSavedMsg] = useState('');
 
-  // Estado de Catálogo Excel
+  // Estado de Catálogo Excel e Inventario
   const [importMode, setImportMode] = useState<'replace' | 'append'>('replace');
   const [importingExcel, setImportingExcel] = useState(false);
   const [excelMessage, setExcelMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
   const [machineSearch, setMachineSearch] = useState('');
+  const [manualSaleTarget, setManualSaleTarget] = useState<MachineCatalogItem | null>(null);
+  const [manualSaleNote, setManualSaleNote] = useState('');
+  const [togglingManualSaleId, setTogglingManualSaleId] = useState<string | null>(null);
 
   // Estado de Clientes registrados
   const [clientSearch, setClientSearch] = useState('');
@@ -344,6 +360,14 @@ export function SettingsModal({
     }
   }, [open, activeTab, advFirma, editingAdvisorId]);
 
+  const findInvoicedMatch = (m: MachineCatalogItem): InvoicedMachineEntry | undefined => {
+    const s = (m.serie || '').trim().toLowerCase();
+    const ch = (m.chassis || '').trim().toLowerCase();
+    return invoicedEntries.find(
+      (e) => (s && e.key === `serie:${s}`) || (ch && e.key === `chassis:${ch}`)
+    );
+  };
+
   const filteredMachines = useMemo(() => {
     const q = machineSearch.trim().toLowerCase();
     if (!q) return machines;
@@ -353,11 +377,13 @@ export function SettingsModal({
         m.modelo,
         m.anio,
         m.marca,
+        m.ubicacion,
         m.estadoEquipo,
         m.serie,
         m.motor,
         m.chassis,
         m.color,
+        m.vendidaNota,
       ]
         .join(' ')
         .toLowerCase()
@@ -558,12 +584,13 @@ export function SettingsModal({
         'Año',
         'Marca',
         'Estado',
+        'Ubicación',
         'Serie',
         'Motor',
         'Chassis',
         'Color',
         'Descripción',
-        'Precio Unitario',
+        'Precio Lista USD ($)',
       ],
     ];
     const ws = XLSX.utils.aoa_to_sheet(headers);
@@ -573,12 +600,13 @@ export function SettingsModal({
       { wch: 8 },
       { wch: 12 },
       { wch: 12 },
+      { wch: 18 },
       { wch: 20 },
       { wch: 16 },
       { wch: 22 },
       { wch: 18 },
       { wch: 34 },
-      { wch: 16 },
+      { wch: 18 },
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Equipos');
@@ -588,7 +616,7 @@ export function SettingsModal({
   const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || !canEditExcel) return;
 
     setImportingExcel(true);
     setExcelMessage(null);
@@ -636,12 +664,29 @@ export function SettingsModal({
         const anio = getStr('ano', 'anio', 'year');
         const marca = getStr('marca', 'brand');
         const estadoEquipo = getStr('estado', 'estadoequipo', 'condicion');
+        const ubicacion = getStr(
+          'ubicacion',
+          'plantel',
+          'sucursal',
+          'bodega',
+          'ubicacionplantel',
+          'sede'
+        );
         const serie = getStr('serie', 'noserie', 'numeroserie', 'serial');
         const motor = getStr('motor', 'engine', 'nomotor');
         const chassis = getStr('chassis', 'chasis', 'vin');
         const color = getStr('color');
         const descripcion = getStr('descripcion', 'description', 'detalle');
-        const precioRaw = getStr('preciounitario', 'precio', 'valor', 'price');
+        const precioRaw = getStr(
+          'preciolistausd',
+          'preciolistadolares',
+          'preciolista',
+          'preciousd',
+          'preciounitario',
+          'precio',
+          'valor',
+          'price'
+        );
         const precioUnitario = precioRaw
           ? Number(String(precioRaw).replace(/[^0-9.-]/g, '')) || 0
           : 0;
@@ -655,6 +700,7 @@ export function SettingsModal({
           anio,
           marca,
           estadoEquipo,
+          ubicacion,
           serie,
           motor,
           chassis,
@@ -667,7 +713,7 @@ export function SettingsModal({
       if (parsed.length === 0) {
         setExcelMessage({
           type: 'err',
-          text: 'No se detectaron columnas válidas (Equipo, Modelo, Año, Marca, Estado, Serie, Motor, Chassis, Color).',
+          text: 'No se detectaron columnas válidas (Equipo, Modelo, Año, Marca, Estado, Ubicación, Serie, Motor, Chassis, Color, Precio Lista USD).',
         });
         return;
       }
@@ -1579,67 +1625,157 @@ export function SettingsModal({
                 </div>
               )}
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900">
-                      Cargar inventario desde Excel (.xlsx, .xls, .csv)
-                    </h3>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      Columnas admitidas: Equipo, Modelo, Año, Marca, Estado, Serie, Motor,
-                      Chassis, Color, Descripción, Precio Unitario.
-                    </p>
+              {canEditExcel ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900">
+                        Cargar inventario desde Excel (.xlsx, .xls, .csv)
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Columnas admitidas: Equipo, Modelo, Año, Marca, Estado, Ubicación (Plantel),
+                        Serie, Motor, Chassis, Color, Descripción, Precio Lista USD ($).
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadTemplate}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Descargar plantilla</span>
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleDownloadTemplate}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Descargar plantilla</span>
-                  </button>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setImportMode('replace')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          importMode === 'replace'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Reemplazar catálogo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setImportMode('append')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                          importMode === 'append'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Agregar / actualizar
+                      </button>
+                    </div>
+
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{importingExcel ? 'Procesando...' : 'Subir archivo Excel'}</span>
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={(e) => void handleExcelUpload(e)}
+                        disabled={importingExcel}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                  <strong className="text-slate-900">Control de Inventario:</strong> Consulta precios de lista en USD, ubicación de plantel y registra ventas directas manuales (sin proforma) para bloquear inmediatamente la máquina en todo el equipo.
+                </div>
+              )}
 
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5">
+              {manualSaleTarget && (
+                <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-red-900">
+                        Registrar venta directa manual — {manualSaleTarget.modelo} (Serie:{' '}
+                        <span className="font-mono">{manualSaleTarget.serie || 'S/N'}</span>)
+                      </p>
+                      <p className="text-[11px] text-red-700">
+                        Al marcarla como vendida, se bloqueará para nuevas proformas y se avisará a los asesores que ya la tengan en proformas abiertas.
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setImportMode('replace')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
-                        importMode === 'replace'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600'
-                      }`}
+                      onClick={() => {
+                        setManualSaleTarget(null);
+                        setManualSaleNote('');
+                      }}
+                      className="rounded p-1 text-red-500 hover:bg-red-100"
                     >
-                      Reemplazar catálogo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImportMode('append')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
-                        importMode === 'append'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      Agregar / actualizar
+                      <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
-
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{importingExcel ? 'Procesando...' : 'Subir archivo Excel'}</span>
+                  <div className="flex flex-col gap-2 sm:flex-row">
                     <input
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      onChange={(e) => void handleExcelUpload(e)}
-                      disabled={importingExcel}
-                      className="hidden"
+                      type="text"
+                      value={manualSaleNote}
+                      onChange={(e) => setManualSaleNote(e.target.value)}
+                      placeholder="Observación breve opcional (ej. Vendida contado sin proforma en plantel SPS)"
+                      className="flex-1 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-red-600"
                     />
-                  </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualSaleTarget(null);
+                          setManualSaleNote('');
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={togglingManualSaleId === manualSaleTarget.id}
+                        onClick={async () => {
+                          if (!onToggleMachineManualSale) return;
+                          const target = manualSaleTarget;
+                          setTogglingManualSaleId(target.id);
+                          setExcelMessage(null);
+                          try {
+                            const res = await onToggleMachineManualSale(
+                              target.id,
+                              true,
+                              manualSaleNote
+                            );
+                            if (res.ok) {
+                              setExcelMessage({
+                                type: 'ok',
+                                text: `Máquina ${target.modelo} (${target.serie || 'S/N'}) marcada como vendida.`,
+                              });
+                              setManualSaleTarget(null);
+                              setManualSaleNote('');
+                            } else {
+                              setExcelMessage({
+                                type: 'err',
+                                text: res.error || 'No se pudo marcar como vendida.',
+                              });
+                            }
+                          } finally {
+                            setTogglingManualSaleId(null);
+                          }
+                        }}
+                        className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {togglingManualSaleId === manualSaleTarget.id
+                          ? 'Guardando...'
+                          : 'Confirmar vendida'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="relative w-full sm:max-w-xs">
@@ -1648,12 +1784,12 @@ export function SettingsModal({
                     type="text"
                     value={machineSearch}
                     onChange={(e) => setMachineSearch(e.target.value)}
-                    placeholder="Filtrar por modelo, serie, marca..."
+                    placeholder="Filtrar por modelo, serie, plantel, marca..."
                     className="w-full rounded-lg border border-slate-300 py-1.5 pr-3 pl-8 text-xs outline-none focus:border-red-600"
                   />
                 </div>
 
-                {machines.length > 0 && (
+                {canEditExcel && machines.length > 0 && (
                   <button
                     type="button"
                     onClick={() => void onClearMachines()}
@@ -1672,43 +1808,155 @@ export function SettingsModal({
                     los asesores seleccionen máquinas por Modelo y Serie.
                   </div>
                 ) : (
-                  <div className="max-h-72 overflow-auto">
+                  <div className="max-h-80 overflow-auto">
                     <table className="w-full border-collapse text-left text-[11px]">
                       <thead className="sticky top-0 bg-slate-100 text-slate-600 uppercase">
                         <tr className="border-b border-slate-200">
-                          <th className="px-3 py-2">Modelo</th>
-                          <th className="px-3 py-2">Serie</th>
-                          <th className="px-3 py-2">Equipo</th>
-                          <th className="px-3 py-2">Marca</th>
-                          <th className="px-3 py-2">Año</th>
-                          <th className="px-3 py-2">Motor</th>
-                          <th className="px-3 py-2">Chassis</th>
-                          <th className="px-3 py-2">Color</th>
+                          <th className="px-3 py-2">Modelo / Equipo</th>
+                          <th className="px-3 py-2">Serie / Chassis</th>
+                          <th className="px-3 py-2">Ubicación</th>
+                          <th className="px-3 py-2 text-right">Precio Lista ($)</th>
+                          <th className="px-3 py-2">Estado</th>
+                          {onToggleMachineManualSale && (
+                            <th className="px-3 py-2 text-right">Venta manual</th>
+                          )}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
-                        {filteredMachines.map((m) => (
-                          <tr key={m.id} className="hover:bg-slate-50">
-                            <td className="px-3 py-2 font-mono font-bold text-slate-900">
-                              {m.modelo || '—'}
-                            </td>
-                            <td className="px-3 py-2 font-mono text-slate-700">
-                              {m.serie || '—'}
-                            </td>
-                            <td className="px-3 py-2 text-slate-700">{m.equipo || '—'}</td>
-                            <td className="px-3 py-2 text-slate-700">{m.marca || '—'}</td>
-                            <td className="px-3 py-2 font-mono text-slate-700">
-                              {m.anio || '—'}
-                            </td>
-                            <td className="px-3 py-2 font-mono text-slate-600">
-                              {m.motor || '—'}
-                            </td>
-                            <td className="px-3 py-2 font-mono text-slate-600">
-                              {m.chassis || '—'}
-                            </td>
-                            <td className="px-3 py-2 text-slate-700">{m.color || '—'}</td>
-                          </tr>
-                        ))}
+                        {filteredMachines.map((m) => {
+                          const invoicedMatch = findInvoicedMatch(m);
+                          const isManualOrStatusSold = isCatalogMachineManualOrStatusSold(m);
+                          const isSold = Boolean(invoicedMatch) || isManualOrStatusSold;
+                          return (
+                            <tr
+                              key={m.id}
+                              className={
+                                isSold ? 'bg-red-50/35 hover:bg-red-50/50' : 'hover:bg-slate-50'
+                              }
+                            >
+                              <td className="px-3 py-2">
+                                <div className="font-mono font-bold text-slate-900">
+                                  {m.modelo || '—'}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {[m.equipo, m.marca, m.anio, m.color]
+                                    .filter(Boolean)
+                                    .join(' · ') || '—'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 font-mono">
+                                <div className="font-semibold text-slate-800">
+                                  {m.serie || '—'}
+                                </div>
+                                {(m.chassis || m.motor) && (
+                                  <div className="text-[10px] text-slate-500">
+                                    {m.chassis ? `CH: ${m.chassis}` : ''}
+                                    {m.chassis && m.motor ? ' · ' : ''}
+                                    {m.motor ? `M: ${m.motor}` : ''}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                {m.ubicacion ? (
+                                  <span className="inline-block rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                    {m.ubicacion}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                                {m.precioUnitario && m.precioUnitario > 0
+                                  ? formatMoney(m.precioUnitario, '$')
+                                  : '—'}
+                              </td>
+                              <td className="px-3 py-2">
+                                {invoicedMatch ? (
+                                  <div>
+                                    <span className="inline-block rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                                      Vendida ({invoicedMatch.correlativo})
+                                    </span>
+                                    {invoicedMatch.asesorNombre && (
+                                      <div className="mt-0.5 text-[10px] text-slate-500">
+                                        {invoicedMatch.asesorNombre}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : m.vendidaManual ? (
+                                  <div>
+                                    <span className="inline-block rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                                      Vendida manual
+                                    </span>
+                                    {(m.vendidaNota || m.vendidaPor || m.vendidaFecha) && (
+                                      <div className="mt-0.5 max-w-[160px] truncate text-[10px] text-slate-600" title={m.vendidaNota}>
+                                        {m.vendidaNota || `${m.vendidaPor || ''} ${m.vendidaFecha || ''}`.trim()}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : isManualOrStatusSold ? (
+                                  <span className="inline-block rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                                    {m.estadoEquipo || 'Vendida'}
+                                  </span>
+                                ) : (
+                                  <span className="inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    Disponible
+                                  </span>
+                                )}
+                              </td>
+                              {onToggleMachineManualSale && (
+                                <td className="px-3 py-2 text-right whitespace-nowrap">
+                                  {invoicedMatch ? (
+                                    <span className="text-[10px] text-slate-400">
+                                      Por proforma
+                                    </span>
+                                  ) : m.vendidaManual ? (
+                                    <button
+                                      type="button"
+                                      disabled={togglingManualSaleId === m.id}
+                                      onClick={async () => {
+                                        setTogglingManualSaleId(m.id);
+                                        setExcelMessage(null);
+                                        try {
+                                          const res = await onToggleMachineManualSale(
+                                            m.id,
+                                            false
+                                          );
+                                          if (res.ok) {
+                                            setExcelMessage({
+                                              type: 'ok',
+                                              text: `Máquina ${m.modelo} (${m.serie || 'S/N'}) marcada como disponible nuevamente.`,
+                                            });
+                                          } else {
+                                            setExcelMessage({
+                                              type: 'err',
+                                              text: res.error || 'No se pudo actualizar.',
+                                            });
+                                          }
+                                        } finally {
+                                          setTogglingManualSaleId(null);
+                                        }
+                                      }}
+                                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                    >
+                                      {togglingManualSaleId === m.id ? '...' : 'Desmarcar'}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setManualSaleTarget(m);
+                                        setManualSaleNote('');
+                                      }}
+                                      className="rounded border border-red-200 bg-white px-2 py-1 text-[10px] font-semibold text-red-700 hover:bg-red-50"
+                                    >
+                                      Marcar vendida
+                                    </button>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

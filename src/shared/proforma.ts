@@ -1,6 +1,6 @@
 export type TaxCategory = '15' | '18' | 'exento' | 'exonerado';
 export type CurrencyCode = 'L' | '$';
-export type ProformaStatus = 'borrador' | 'emitida' | 'aceptada' | 'anulada';
+export type ProformaStatus = 'borrador' | 'emitida' | 'aceptada' | 'vendida' | 'anulada';
 export type PrimaMode = 'monto' | 'porcentaje';
 
 export interface UserPermissions {
@@ -72,6 +72,10 @@ export interface ProformaItem {
   especificacionesExtra: string;
   precioUnitario: number;
   aplicaIsv: TaxCategory;
+  /** Referencia interna: Precio de lista en USD ($) del catálogo (no se imprime en PDF) */
+  precioListaUsd?: number;
+  /** Referencia interna: ID de máquina vinculada en catálogo (no se imprime en PDF) */
+  catalogMachineId?: string;
 }
 
 export interface MachineCatalogItem {
@@ -85,8 +89,37 @@ export interface MachineCatalogItem {
   motor: string;
   chassis: string;
   color: string;
+  /** Solo referencia interna de plantel (no se imprime en PDF) */
+  ubicacion?: string;
   descripcion?: string;
+  /** Precio de lista en USD ($) */
   precioUnitario?: number;
+  /** Venta directa manual sin proforma */
+  vendidaManual?: boolean;
+  vendidaNota?: string;
+  vendidaFecha?: string;
+  vendidaPor?: string;
+}
+
+export interface QuotedMachineRef {
+  serie: string;
+  modelo: string;
+  chassis: string;
+}
+
+export interface ActiveMachineQuote {
+  proformaId: string;
+  correlativo: string;
+  asesorNombre: string;
+  estado: ProformaStatus;
+  items: QuotedMachineRef[];
+}
+
+export interface InvoicedMachineEntry {
+  key: string;
+  proformaId: string;
+  correlativo: string;
+  asesorNombre: string;
 }
 
 export interface BrandingSettings {
@@ -191,6 +224,7 @@ export interface ProformaSummary {
   desembolso: number;
   itemsCount: number;
   primerItem: string;
+  quotedItems?: QuotedMachineRef[];
   updatedAt: string;
   lastUpdatedBy: string;
 }
@@ -333,6 +367,92 @@ export function createEmptyItem(id: string): ProformaItem {
   };
 }
 
+export function parseExchangeRate(raw?: string): number {
+  if (!raw) return 0;
+  const match = raw.match(/\d+(?:[.,]\d+)?/);
+  if (!match) return 0;
+  const val = Number.parseFloat(match[0].replace(',', '.'));
+  return Number.isFinite(val) && val > 0 ? val : 0;
+}
+
+export function isCatalogMachineManualOrStatusSold(
+  m: Pick<MachineCatalogItem, 'estadoEquipo' | 'vendidaManual'>
+): boolean {
+  if (m.vendidaManual) return true;
+  const statusLower = (m.estadoEquipo || '').trim().toLowerCase();
+  return (
+    statusLower === 'facturado' ||
+    statusLower === 'facturada' ||
+    statusLower === 'vendido' ||
+    statusLower === 'vendida'
+  );
+}
+
+export function isProformaSoldStatus(estado: ProformaStatus): boolean {
+  return estado === 'aceptada' || estado === 'vendida';
+}
+
+export function findItemSoldConflict(
+  docInfo: { id: string; estado: ProformaStatus },
+  item: Pick<ProformaItem, 'serie' | 'chassis' | 'catalogMachineId'>,
+  machines: MachineCatalogItem[],
+  invoicedEntries: InvoicedMachineEntry[]
+): { isSold: boolean; reason: string } {
+  if (isProformaSoldStatus(docInfo.estado) || docInfo.estado === 'anulada') {
+    return { isSold: false, reason: '' };
+  }
+  const itemSerie = (item.serie || '').trim().toLowerCase();
+  const itemChassis = (item.chassis || '').trim().toLowerCase();
+
+  if (itemSerie) {
+    const inv = invoicedEntries.find(
+      (e) => e.key === `serie:${itemSerie}` && e.proformaId !== docInfo.id
+    );
+    if (inv) {
+      return {
+        isSold: true,
+        reason: `Vendida en proforma ${inv.correlativo}${inv.asesorNombre ? ` (${inv.asesorNombre})` : ''}`,
+      };
+    }
+  }
+
+  if (itemChassis) {
+    const inv = invoicedEntries.find(
+      (e) => e.key === `chassis:${itemChassis}` && e.proformaId !== docInfo.id
+    );
+    if (inv) {
+      return {
+        isSold: true,
+        reason: `Vendida en proforma ${inv.correlativo}${inv.asesorNombre ? ` (${inv.asesorNombre})` : ''}`,
+      };
+    }
+  }
+
+  const matchedCatalog = machines.find((m) => {
+    if (item.catalogMachineId && m.id === item.catalogMachineId) return true;
+    const ms = (m.serie || '').trim().toLowerCase();
+    const mc = (m.chassis || '').trim().toLowerCase();
+    return Boolean((itemSerie && ms === itemSerie) || (itemChassis && mc === itemChassis));
+  });
+
+  if (matchedCatalog && isCatalogMachineManualOrStatusSold(matchedCatalog)) {
+    if (matchedCatalog.vendidaManual) {
+      return {
+        isSold: true,
+        reason: matchedCatalog.vendidaNota
+          ? `Venta directa registrada: ${matchedCatalog.vendidaNota}`
+          : 'Marcada como vendida manualmente en el catálogo',
+      };
+    }
+    return {
+      isSold: true,
+      reason: 'Marcada como vendida/facturada en el catálogo',
+    };
+  }
+
+  return { isSold: false, reason: '' };
+}
+
 export function summarizeProforma(doc: ProformaDocument): ProformaSummary {
   const totals = calculateProformaTotals(doc);
   return {
@@ -348,6 +468,13 @@ export function summarizeProforma(doc: ProformaDocument): ProformaSummary {
     desembolso: totals.desembolso,
     itemsCount: doc.items.length,
     primerItem: doc.items[0]?.descripcion || '',
+    quotedItems: doc.items
+      .filter((i) => i.serie.trim() || i.modelo.trim() || i.chassis.trim())
+      .map((i) => ({
+        serie: i.serie.trim(),
+        modelo: i.modelo.trim(),
+        chassis: i.chassis.trim(),
+      })),
     updatedAt: doc.updatedAt,
     lastUpdatedBy: doc.lastUpdatedBy,
   };

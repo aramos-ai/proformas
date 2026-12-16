@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
@@ -11,12 +12,16 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
+  findItemSoldConflict,
   formatCorrelativo,
   formatMoney,
   type BrandingSettings,
   type CounterConfig,
+  type InvoicedMachineEntry,
+  type MachineCatalogItem,
   type ProformaDocument,
   type ProformaStatus,
   type ProformaSummary,
@@ -28,6 +33,8 @@ interface ProformaDirectoryViewProps {
   proformas: ProformaSummary[];
   counter: CounterConfig;
   branding: BrandingSettings;
+  machines?: MachineCatalogItem[];
+  invoicedEntries?: InvoicedMachineEntry[];
   advisorName: string;
   accountLabel: string;
   isAdmin: boolean;
@@ -40,13 +47,14 @@ interface ProformaDirectoryViewProps {
   onOpenCounterSettings: () => void;
   onOpenUsersPanel: () => void;
   onOpenChangePassword: () => void;
-  onDeleteProforma: (id: string) => void;
+  onDeleteProforma: (id: string) => Promise<void> | void;
 }
 
 const STATUS_LABELS: Record<ProformaStatus, { label: string; dotClass: string }> = {
   borrador: { label: 'Borrador', dotClass: 'text-slate-600' },
   emitida: { label: 'Emitida', dotClass: 'text-blue-700' },
   aceptada: { label: 'Aceptada', dotClass: 'text-emerald-700' },
+  vendida: { label: 'Vendida', dotClass: 'text-emerald-800' },
   anulada: { label: 'Anulada', dotClass: 'text-red-700' },
 };
 
@@ -54,6 +62,8 @@ export function ProformaDirectoryView({
   proformas,
   counter,
   branding,
+  machines = [],
+  invoicedEntries = [],
   advisorName,
   accountLabel,
   isAdmin,
@@ -72,6 +82,10 @@ export function ProformaDirectoryView({
   const [statusFilter, setStatusFilter] = useState<'todas' | ProformaStatus>('todas');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportingId, setExportingId] = useState<string | null>(null);
+  const [exportBlockedMsg, setExportBlockedMsg] = useState('');
+  const [pendingDeleteProforma, setPendingDeleteProforma] =
+    useState<ProformaSummary | null>(null);
+  const [deletingProforma, setDeletingProforma] = useState(false);
 
   const canViewDirectory = isAdmin || permissions.verDirectorio;
   const canCreate = isAdmin || permissions.crearProforma;
@@ -114,10 +128,20 @@ export function ProformaDirectoryView({
 
   const handleDirectExport = async (id: string) => {
     if (!canExportPdf) return;
+    setExportBlockedMsg('');
     setExportingId(id);
     try {
       const doc = await onFetchProforma(id);
       if (!doc) return;
+      const hasSold = doc.items.some(
+        (item) => findItemSoldConflict(doc, item, machines, invoicedEntries).isSold
+      );
+      if (hasSold) {
+        setExportBlockedMsg(
+          `La proforma ${doc.correlativo} contiene una máquina vendida en otra operación. Ábrela y utiliza "Cambiar serie" antes de exportar el PDF.`
+        );
+        return;
+      }
       await exportProformaToPdf(doc, branding);
     } finally {
       setExportingId(null);
@@ -126,6 +150,11 @@ export function ProformaDirectoryView({
 
   return (
     <div className="mx-auto w-full max-w-[1280px] px-4 py-6 sm:px-6">
+      {exportBlockedMsg && (
+        <div className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+          {exportBlockedMsg}
+        </div>
+      )}
       {/* Encabezado del módulo de consulta */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
@@ -225,7 +254,7 @@ export function ProformaDirectoryView({
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1">
-              {(['todas', 'borrador', 'emitida', 'aceptada', 'anulada'] as const).map(
+              {(['todas', 'borrador', 'emitida', 'aceptada', 'vendida', 'anulada'] as const).map(
                 (estado) => (
                   <button
                     key={estado}
@@ -382,7 +411,7 @@ export function ProformaDirectoryView({
                           {canDelete && (
                             <button
                               type="button"
-                              onClick={() => onDeleteProforma(item.id)}
+                              onClick={() => setPendingDeleteProforma(item)}
                               title="Eliminar"
                               className="rounded-lg border border-slate-200 bg-white p-2 text-red-600"
                             >
@@ -511,7 +540,7 @@ export function ProformaDirectoryView({
                               {canDelete && (
                                 <button
                                   type="button"
-                                  onClick={() => onDeleteProforma(item.id)}
+                                  onClick={() => setPendingDeleteProforma(item)}
                                   title="Eliminar proforma"
                                   className="inline-flex items-center rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                                 >
@@ -530,6 +559,82 @@ export function ProformaDirectoryView({
             )}
           </div>
         </>
+      )}
+
+      {pendingDeleteProforma && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Confirmar eliminación
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={deletingProforma}
+                onClick={() => setPendingDeleteProforma(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2 text-xs text-slate-700">
+              <p className="text-sm font-semibold text-slate-900">
+                ¿Está seguro que desea eliminar la proforma{' '}
+                <span className="font-mono text-red-700">
+                  "{pendingDeleteProforma.correlativo}"
+                </span>
+                ?
+              </p>
+              {(pendingDeleteProforma.clienteNombre ||
+                pendingDeleteProforma.asesorNombre) && (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                  {pendingDeleteProforma.clienteNombre
+                    ? `Cliente: ${pendingDeleteProforma.clienteNombre}`
+                    : 'Sin cliente'}
+                  {pendingDeleteProforma.asesorNombre
+                    ? ` · Asesor: ${pendingDeleteProforma.asesorNombre}`
+                    : ''}
+                </p>
+              )}
+              <p className="text-[11px] text-slate-500">
+                Esta acción eliminará la proforma permanentemente y no se puede deshacer.
+              </p>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                disabled={deletingProforma}
+                onClick={() => setPendingDeleteProforma(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingProforma}
+                onClick={async () => {
+                  const target = pendingDeleteProforma;
+                  if (!target) return;
+                  setDeletingProforma(true);
+                  try {
+                    await onDeleteProforma(target.id);
+                    setPendingDeleteProforma(null);
+                  } finally {
+                    setDeletingProforma(false);
+                  }
+                }}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deletingProforma ? 'Eliminando...' : 'Aceptar'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
